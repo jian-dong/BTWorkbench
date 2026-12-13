@@ -1637,7 +1637,7 @@ void MainWindow::on_actionAbout_triggered() {
 }
 
 void MainWindow::on_actionReportIssue_triggered() {
-  const char* url = "https://github.com/BehaviorTree/Groot/issues";
+  const char* url = "https://github.com/jian-dong/BTWorkbench/issues";
   QMessageBox::warning(this, "Issue Reporting",
                        tr("Reporting an issue you allow us to make this "
                           "software better and better. Thanks!\n"

@@ -1,6 +1,10 @@
 # Behavior Tree Workbench
 
-Behavior Tree Workbench is a C++ and Qt editor, monitor, debugger, and log viewer for BehaviorTree.CPP, developed from the open-source Groot 1 editor. The [roadmap](ROADMAP.md) tracks verified behavior and the [feature matrix](docs/feature-matrix.md) compares public capabilities. Workbench targets BehaviorTree.CPP 4.11.1 at `365b2e499d34ba1220588188a7aa045158909b0f`.
+Behavior Tree Workbench is a C++ and Qt editor, monitor, debugger, and log viewer for BehaviorTree.CPP. It is an independently maintained project based on the open-source [Groot 1 editor](https://github.com/BehaviorTree/Groot), originally developed by Davide Faconti at Eurecat. It has no official affiliation with Groot2.
+
+[Download the Linux x86-64 AppImage](https://github.com/jian-dong/BTWorkbench/releases/latest) · [Report a Workbench issue](https://github.com/jian-dong/BTWorkbench/issues)
+
+The [roadmap](ROADMAP.md) tracks verified behavior and the [feature matrix](docs/feature-matrix.md) compares public capabilities. Workbench targets BehaviorTree.CPP 4.11.1 at `365b2e499d34ba1220588188a7aa045158909b0f`.
 
 ## Build and test on Linux
 
