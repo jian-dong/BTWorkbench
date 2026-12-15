@@ -28,6 +28,9 @@ jobs:
         run: |
           cmake --install build --prefix "$RUNNER_TEMP/workbench-install"
           QT_QPA_PLATFORM=offscreen "$RUNNER_TEMP/workbench-install/bin/bt-workbench" --version
+          QT_QPA_PLATFORM=offscreen "$RUNNER_TEMP/workbench-install/bin/bt-workbench" \
+            --output-debug-xml "$RUNNER_TEMP/example.debug.xml" test_data/crossdoor_with_subtree.xml
+          test -s "$RUNNER_TEMP/example.debug.xml"
       - name: Build distribution archive
         working-directory: build
         run: cpack -G TGZ

@@ -66,6 +66,11 @@ int main(int argc, char *argv[]) {
                                        "Save the input file to an svg",
                                        "output.svg");
   parser.addOption(output_svg_option);
+  QCommandLineOption debug_xml_option(
+      "output-debug-xml",
+      "Export a separate tree for debugging with stock BehaviorTree.CPP",
+      "output.debug.xml");
+  parser.addOption(debug_xml_option);
 
   parser.process(app);
   const auto paths = parser.positionalArguments();
@@ -75,6 +80,14 @@ int main(int argc, char *argv[]) {
   }
   auto path =
       parser.isSet(file_option) ? parser.value(file_option) : paths.value(0);
+  if (parser.isSet(debug_xml_option) &&
+      (path.isEmpty() || parser.isSet(output_svg_option) ||
+       parser.isSet(test_option))) {
+    std::cerr << "Use --output-debug-xml with one input XML or project and no "
+                 "other export."
+              << std::endl;
+    return 1;
+  }
 
   if (parser.isSet(test_option)) {
     MainWindow win(GraphicMode::EDITOR);
@@ -130,6 +143,10 @@ int main(int argc, char *argv[]) {
       return 1;
     }
 #endif
+    if (parser.isSet(debug_xml_option) && mode != GraphicMode::EDITOR) {
+      std::cerr << "--output-debug-xml requires an editor input." << std::endl;
+      return 1;
+    }
     if (parser.isSet(output_svg_option) &&
         (path.isEmpty() || mode != GraphicMode::EDITOR)) {
       std::cerr << "--output-svg requires a BehaviorTree XML or project."
@@ -155,12 +172,20 @@ int main(int argc, char *argv[]) {
       if (mode == GraphicMode::MONITOR) {
         error = "Connect to an executor to open a tree in monitor mode.";
       }
-      if (!opened && !error.isEmpty()) {
+      if (!opened && (!error.isEmpty() || parser.isSet(debug_xml_option))) {
         std::cerr << error.toStdString() << std::endl;
         return 1;
       }
     }
 
+    if (parser.isSet(debug_xml_option)) {
+      QString error;
+      if (!win.exportDebugXml(parser.value(debug_xml_option), &error)) {
+        std::cerr << error.toStdString() << std::endl;
+        return 1;
+      }
+      return 0;
+    }
     if (parser.isSet(output_svg_option)) {
       QString svgFile = parser.value(output_svg_option);
 

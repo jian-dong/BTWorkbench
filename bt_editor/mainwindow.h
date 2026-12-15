@@ -72,6 +72,7 @@ class MainWindow : public QMainWindow {
   bool loadFromXML(const QString& xml_text, QString* error = nullptr);
   bool loadTreeFile(const QString& path, QString* error = nullptr);
   bool loadReplayFile(const QString& path, QString* error = nullptr);
+  bool exportDebugXml(const QString& path, QString* error = nullptr);
   bool saveTreeProject(QString* error = nullptr);
 
   QString saveToXML() const;
@@ -282,6 +283,7 @@ class MainWindow : public QMainWindow {
   QMenu* _recent_projects = nullptr;
   QColor _canvas_color;
   QAction* _save_as_action = nullptr;
+  QAction* _export_debug_action = nullptr;
   QAction* _save_project_action = nullptr;
   QAction* _create_project_action = nullptr;
   QTimer* _workspace_timer = nullptr;

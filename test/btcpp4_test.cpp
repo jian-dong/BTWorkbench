@@ -1,4 +1,5 @@
 #include <behaviortree_cpp/loggers/bt_file_logger_v2.h>
+#include <behaviortree_cpp/xml_parsing.h>
 #include <gtest/gtest.h>
 
 #include <QApplication>
@@ -16,8 +17,10 @@
 
 #include "bt_editor/XML_utilities.hpp"
 #include "bt_editor/custom_node_dialog.h"
+#include "bt_editor/debug_xml.h"
 #include "bt_editor/mainwindow.h"
 #include "bt_editor/replay_log.h"
+#include "bt_editor/runtime_tree.h"
 
 namespace {
 constexpr auto TreeXml = R"(
@@ -53,6 +56,77 @@ BehaviorTreeDataModel* nodeModel(MainWindow& editor, const QString& tree,
 }
 
 }  // namespace
+
+TEST(BtCpp4Test, debugExportPreservesProjectAndSubtreeInstances) {
+  QTemporaryDir dir;
+  const auto source = dir.filePath("mission.xml");
+  const auto output = dir.filePath("mission.debug.xml");
+  QFile file(source);
+  ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+  ASSERT_GT(file.write(TreeXml), 0);
+  file.close();
+  MainWindow editor(GraphicMode::EDITOR);
+  QString error;
+  ASSERT_TRUE(editor.loadTreeFile(source, &error)) << qPrintable(error);
+  auto* action = editor.findChild<QAction*>("exportDebugXmlAction");
+  ASSERT_TRUE(action && action->isVisible());
+  const auto before = editor.saveToXML();
+  ASSERT_FALSE(editor.exportDebugXml(source, &error));
+  ASSERT_TRUE(editor.exportDebugXml(output, &error)) << qPrintable(error);
+  ASSERT_EQ(before, editor.saveToXML());
+  ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+  ASSERT_EQ(file.readAll(), QByteArray(TreeXml));
+  QFile debug(output);
+  ASSERT_TRUE(debug.open(QIODevice::ReadOnly));
+  const auto xml = debug.readAll();
+  ASSERT_TRUE(xml.contains("_autoremap=\"true\""));
+  ASSERT_TRUE(xml.contains("count=\"{value}\""));
+  ASSERT_LT(xml.indexOf("name=\"First\""), xml.indexOf("name=\"Second\""));
+  BT::BehaviorTreeFactory factory;
+  auto tree = factory.createTreeFromText(xml.toStdString());
+  ASSERT_EQ(tree.tickOnce(), NodeStatus::SUCCESS);
+  ASSERT_EQ(tree.rootBlackboard()->get<int>("value"), 3);
+  const auto runtime = parseRuntimeTree(
+      QByteArray::fromStdString(BT::WriteTreeToXML(tree, true, true)));
+  ASSERT_EQ(runtime.subtrees.size(), 3);
+  ASSERT_EQ(runtime.dummy_gates.size(), 7);
+  std::set<int> gate_uids;
+  for (const auto& [uid, gates] : runtime.dummy_gates) {
+    for (const int gate : {gates.success, gates.failure}) {
+      ASSERT_TRUE(gate_uids.insert(gate).second);
+      ASSERT_EQ(runtime.nodes_by_uid.at(uid).tree,
+                runtime.nodes_by_uid.at(gate).tree);
+    }
+  }
+}
+
+TEST(BtCpp4Test, debugExportChecksExpandedRuntimeLimits) {
+  auto chain = [](int levels, bool twice) {
+    QString source = "<root BTCPP_format='4' main_tree_to_execute='T0'>";
+    for (int i = 0; i < levels; ++i) {
+      const auto call = QStringLiteral("<SubTree ID='T%1'/>").arg(i + 1);
+      source += QStringLiteral("<BehaviorTree ID='T%1'>").arg(i);
+      source += twice ? "<Sequence>" + call + call + "</Sequence>" : call;
+      source += "</BehaviorTree>";
+    }
+    source += QStringLiteral(
+                  "<BehaviorTree ID='T%1'><AlwaysSuccess/>"
+                  "</BehaviorTree></root>")
+                  .arg(levels);
+    QDomDocument doc;
+    EXPECT_TRUE(doc.setContent(source));
+    return doc;
+  };
+  // Each prepared SubTree call adds four levels with the runtime's stack
+  // accounting. Repeated references allocate fresh UIDs on every visit.
+  BT::BehaviorTreeFactory factory;
+  const auto near_limit = makeDebugXml(chain(63, false));
+  auto tree = factory.createTreeFromText(near_limit.toString().toStdString());
+  ASSERT_EQ(tree.tickOnce(), NodeStatus::SUCCESS);
+  EXPECT_THROW(makeDebugXml(chain(64, false)), std::runtime_error);
+  EXPECT_THROW(makeDebugXml(chain(12, true)), std::runtime_error);
+  EXPECT_THROW(makeDebugXml(near_limit), std::runtime_error);
+}
 
 TEST(BtCpp4Test, editorRoundTrip) {
   MainWindow editor(GraphicMode::EDITOR);

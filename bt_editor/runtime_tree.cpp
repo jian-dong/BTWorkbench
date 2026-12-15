@@ -100,6 +100,11 @@ RuntimeTree parseRuntimeTree(const QByteArray& xml) {
         throw std::runtime_error(
             "A runtime node has a missing, invalid or duplicate UID");
       }
+      if (const auto gates = debugGatesFor(node)) {
+        result.dummy_gates.emplace(uid, *gates);
+        result.targets_by_gate.emplace(gates->success, uid);
+        result.targets_by_gate.emplace(gates->failure, uid);
+      }
       for (auto child = node.lastChildElement(); !child.isNull();
            child = child.previousSiblingElement()) {
         pending.emplace_back(child, added);

@@ -204,6 +204,16 @@ TEST(WorkspaceTest, multiFileEditor) {
   MainWindow window(GraphicMode::EDITOR);
   QString error;
   ASSERT_TRUE(window.loadTreeFile(project, &error)) << qPrintable(error);
+  ASSERT_FALSE(window.exportDebugXml(project, &error));
+  ASSERT_FALSE(window.exportDebugXml(step, &error));
+  const auto debug_xml = directory.filePath("mission.debug.xml");
+  ASSERT_TRUE(window.exportDebugXml(debug_xml, &error)) << qPrintable(error);
+  const auto prepared = readFile(debug_xml);
+  ASSERT_FALSE(prepared.contains("<include"));
+  ASSERT_TRUE(prepared.contains("BeforeEdit"));
+  ASSERT_TRUE(prepared.contains("CallStep"));
+  ASSERT_EQ(readFile(project), manifest);
+  ASSERT_EQ(readFile(mission), mission_xml);
   window.resize(1150, 750);
   window.show();
   const auto* main_tab = window.getTabByName("Mission");

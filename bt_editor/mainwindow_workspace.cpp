@@ -28,6 +28,7 @@
 #include <nodes/NodeStyle>
 
 #include "XML_utilities.hpp"
+#include "debug_xml.h"
 #include "mainwindow.h"
 #include "models/BehaviorTreeNodeModel.hpp"
 #include "ui_mainwindow.h"
@@ -134,6 +135,8 @@ void MainWindow::setupWorkspaceTools() {
   shortcuts->setShortcut(QKeySequence(QStringLiteral("Ctrl+H")));
 
   _save_as_action = new QAction(tr("Export XML…"), this);
+  _export_debug_action = new QAction(tr("Export Debug XML…"), this);
+  _export_debug_action->setObjectName("exportDebugXmlAction");
   _save_project_action = new QAction(tr("Save Project"), this);
   _save_project_action->setObjectName("saveProjectAction");
   _save_project_action->setShortcut(
@@ -141,9 +144,24 @@ void MainWindow::setupWorkspaceTools() {
   _create_project_action = new QAction(tr("Create Project…"), this);
   ui->menuLoad->insertAction(ui->actionClear, _save_project_action);
   ui->menuLoad->insertAction(ui->actionClear, _save_as_action);
+  ui->menuLoad->insertAction(ui->actionClear, _export_debug_action);
   ui->menuLoad->insertAction(ui->actionClear, _create_project_action);
   connect(_save_as_action, &QAction::triggered, this,
           [this] { saveTreeAs(false); });
+  connect(_export_debug_action, &QAction::triggered, this, [this] {
+    const QFileInfo source(windowFilePath());
+    const auto name = source.completeBaseName().isEmpty()
+                          ? QStringLiteral("tree")
+                          : source.completeBaseName();
+    QFileDialog dialog(this, tr("Export Debug XML"),
+                       source.absoluteDir().filePath(name + ".debug.xml"),
+                       tr("BehaviorTree XML (*.xml)"));
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setDefaultSuffix("xml");
+    if (dialog.exec() == QDialog::Accepted) {
+      exportDebugXml(dialog.selectedFiles().value(0));
+    }
+  });
   connect(_save_project_action, &QAction::triggered, this,
           [this] { saveTreeProject(); });
   connect(_create_project_action, &QAction::triggered, this,
@@ -487,7 +505,7 @@ void MainWindow::updateWorkspaceTools() {
   const bool editor = _current_mode == GraphicMode::EDITOR;
   _recent_projects->menuAction()->setVisible(editor);
   for (auto* action : {ui->actionLoad, ui->actionSave, _save_as_action,
-                       _create_project_action}) {
+                       _export_debug_action, _create_project_action}) {
     action->setVisible(editor);
   }
   _save_project_action->setVisible(editor && _project);
@@ -794,6 +812,38 @@ TreeProject::SaveSnapshot MainWindow::saveSnapshot() const {
     }
   }
   return {buildEditorDocument(), incomplete, _treenode_models, _validate_ports};
+}
+
+bool MainWindow::exportDebugXml(const QString& path, QString* error) {
+  const auto title = tr("Could not export debug XML");
+  const QFileInfo destination(path);
+  if (_current_mode != GraphicMode::EDITOR || path.isEmpty() ||
+      (_project &&
+       (_project->files().contains(destination.canonicalFilePath()) ||
+        _project->files().contains(destination.absoluteFilePath())))) {
+    return reportError(
+        this, title,
+        tr("Choose a separate debug file outside the project sources."), error);
+  }
+  try {
+    const auto snapshot = saveSnapshot();
+    TreeProject::validateDocument(snapshot);
+    const auto bytes =
+        xmlDocumentToString(makeDebugXml(snapshot.document)).toUtf8();
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() ||
+        !file.commit()) {
+      return reportError(this, title, file.errorString(), error);
+    }
+    if (error) {
+      error->clear();
+    }
+    statusBar()->showMessage(
+        tr("Load %1 in the executor to enable Run as dummy.").arg(path), 6000);
+    return true;
+  } catch (const std::exception& exception) {
+    return reportError(this, title, QString::fromUtf8(exception.what()), error);
+  }
 }
 
 bool MainWindow::saveTreeProject(QString* error) {

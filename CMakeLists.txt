@@ -79,6 +79,7 @@ add_library(behavior_tree_editor STATIC
     bt_editor/editor_flowscene.cpp
     bt_editor/utils.cpp
     bt_editor/bt_editor_base.cpp
+    bt_editor/debug_xml.cpp
     bt_editor/runtime_tree.cpp
     bt_editor/btlog_codec.cpp
     bt_editor/replay_log.cpp
