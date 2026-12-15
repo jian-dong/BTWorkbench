@@ -21,7 +21,31 @@ if(GROOT_ENABLE_MONITOR)
 endif()
 
 set(GROOT_BTCPP_SOURCE_DIR "" CACHE PATH "Local source checkout of the pinned BehaviorTree.CPP revision")
+
+# Check the actual build inputs, including local checkouts and cached downloads.
+# From the pinned upstream checkout on Linux, reproduce the digest with
+# find 3rdparty src include cmake CMakeLists.txt -type f | LC_ALL=C sort | xargs sha256sum | sha256sum
+function(verify_btcpp_source root)
+    file(GLOB_RECURSE inputs RELATIVE "${root}" CONFIGURE_DEPENDS
+         "${root}/cmake/*" "${root}/3rdparty/*"
+         "${root}/include/*" "${root}/src/*")
+    list(APPEND inputs CMakeLists.txt)
+    list(SORT inputs)
+    set(manifest "")
+    foreach(path IN LISTS inputs)
+        file(SHA256 "${root}/${path}" digest)
+        string(APPEND manifest "${digest}  ${path}\n")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${root}/${path}")
+    endforeach()
+    string(SHA256 actual "${manifest}")
+    if(NOT actual STREQUAL "0dc6874fd7e42c7c0c3700b8f31b7be73c55d8a5ad9c16f0a0726087cfb4c52b")
+        message(FATAL_ERROR "Expected unmodified BehaviorTree.CPP 4.11.2 at ${btcpp_revision}. "
+                "Check the source checkout and build cache. Input digest: ${actual}")
+    endif()
+endfunction()
+
 function(add_behavior_tree_dependency)
+    set(btcpp_revision 4a4d1ca18c2fba690e950ec2ef0a883c49162346)
     set(BUILD_TESTING OFF)
     set(BTCPP_BUILD_TOOLS OFF)
     set(BTCPP_EXAMPLES OFF)
@@ -35,35 +59,26 @@ function(add_behavior_tree_dependency)
     set(CMAKE_AUTORCC OFF)
 
     if(GROOT_BTCPP_SOURCE_DIR)
-        set(source_dir "${GROOT_BTCPP_SOURCE_DIR}")
+        # Upstream generates .clangd in its source directory. Keep local checkouts untouched.
+        set(source_dir "${CMAKE_BINARY_DIR}/btcpp-source-${btcpp_revision}")
+        file(COPY "${GROOT_BTCPP_SOURCE_DIR}/" DESTINATION "${source_dir}"
+             PATTERN ".git" EXCLUDE PATTERN "build" EXCLUDE)
     else()
         FetchContent_Declare(btcpp
             GIT_REPOSITORY https://github.com/BehaviorTree/BehaviorTree.CPP.git
-            GIT_TAG 365b2e499d34ba1220588188a7aa045158909b0f
+            GIT_TAG ${btcpp_revision}
+            GIT_CONFIG core.autocrlf=false
             SOURCE_SUBDIR _groot_handles_add_subdirectory)
         FetchContent_MakeAvailable(btcpp)
         set(source_dir "${btcpp_SOURCE_DIR}")
     endif()
-    if(GROOT_ENABLE_MONITOR)
-        find_package(Git REQUIRED)
-        set(GROOT_BTCPP_DUMMY_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/patches/behavior-tree-cpp-dummy.patch")
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${GROOT_BTCPP_DUMMY_PATCH}")
-        set(patched_source "${CMAKE_BINARY_DIR}/btcpp-workbench-source")
-        file(COPY "${source_dir}/" DESTINATION "${patched_source}" PATTERN ".git" EXCLUDE)
-        execute_process(
-            COMMAND "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${CMAKE_BINARY_DIR}"
-                "${GIT_EXECUTABLE}" apply "${GROOT_BTCPP_DUMMY_PATCH}"
-            WORKING_DIRECTORY "${patched_source}"
-            COMMAND_ERROR_IS_FATAL ANY)
-        set(source_dir "${patched_source}")
-    endif()
+    verify_btcpp_source("${source_dir}")
     add_subdirectory("${source_dir}" "${CMAKE_BINARY_DIR}/btcpp" EXCLUDE_FROM_ALL)
     get_directory_property(btcpp_version DIRECTORY "${source_dir}" DEFINITION PROJECT_VERSION)
-    if(NOT btcpp_version STREQUAL "4.11.1")
-        message(FATAL_ERROR "Workbench requires BehaviorTree.CPP 4.11.1. Found '${btcpp_version}'.")
+    if(NOT btcpp_version STREQUAL "4.11.2")
+        message(FATAL_ERROR "Workbench requires BehaviorTree.CPP 4.11.2. Found '${btcpp_version}'.")
     endif()
     set(workbench_btcpp_source "${source_dir}" PARENT_SCOPE)
-    set(workbench_btcpp_patch "${GROOT_BTCPP_DUMMY_PATCH}" PARENT_SCOPE)
 endfunction()
 add_behavior_tree_dependency()
 
@@ -136,7 +151,6 @@ install(FILES "${workbench_btcpp_source}/3rdparty/minitrace/LICENSE"
 install(FILES "${workbench_btcpp_source}/3rdparty/minicoro/LICENSE"
     DESTINATION ${CMAKE_INSTALL_DOCDIR}/licenses RENAME minicoro-MIT.txt OPTIONAL)
 if(GROOT_ENABLE_MONITOR)
-    install(FILES "${workbench_btcpp_patch}" DESTINATION ${CMAKE_INSTALL_DOCDIR}/patches)
     install(FILES "${workbench_btcpp_source}/3rdparty/cppzmq/LICENSE"
         DESTINATION ${CMAKE_INSTALL_DOCDIR}/licenses RENAME cppzmq-MIT.txt OPTIONAL)
 endif()

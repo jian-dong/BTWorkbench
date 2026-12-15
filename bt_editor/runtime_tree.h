@@ -21,7 +21,6 @@ struct RuntimeTree {
   std::unordered_map<int, DummyGates> dummy_gates;
   std::unordered_map<int, int> targets_by_gate;
   QString library_version;
-  bool supports_dummy_hooks = false;
 };
 
 // Parse the instance XML emitted by Groot2Publisher and FileLogger2.

@@ -1,3 +1,4 @@
+#include <behaviortree_cpp/controls/sequence_node.h>
 #include <behaviortree_cpp/json_export.h>
 #include <behaviortree_cpp/loggers/groot2_publisher.h>
 #include <gtest/gtest.h>
@@ -27,6 +28,7 @@
 #include <utility>
 #include <zmq.hpp>
 
+#include "bt_editor/debug_xml.h"
 #include "bt_editor/mainwindow.h"
 #include "bt_editor/replay_log.h"
 #include "bt_editor/sidepanel_monitor.h"
@@ -461,7 +463,9 @@ TEST(MonitorTest, hookConfigurationRoundTrip) {
   auto* message = monitor.findChild<QLabel*>("monitorActivity");
   const int original_uid = tree.subtrees.at(1)->nodes.front()->UID();
   nodes->setCurrentIndex(nodes->findData(original_uid));
-  monitor.findChild<QComboBox*>("monitorHookMode")->setCurrentIndex(1);
+  auto* mode = monitor.findChild<QComboBox*>("monitorHookMode");
+  ASSERT_EQ(mode->count(), 2);
+  mode->setCurrentIndex(static_cast<int>(BT::Monitor::Hook::Mode::REPLACE));
   result->setCurrentIndex(result->findData(QString("FAILURE")));
   QTest::mouseClick(monitor.findChild<QPushButton*>("monitorSetHook"),
                     Qt::LeftButton);
@@ -516,6 +520,19 @@ TEST(MonitorTest, hookConfigurationRoundTrip) {
   chooseFile(load, invalid_file.fileName());
   ASSERT_TRUE(QTest::qWaitFor(
       [&] { return message->text().contains("duplicate hooks"); }));
+  ASSERT_EQ(hooks->topLevelItemCount(), 0);
+  ASSERT_EQ(replacement.tickOnce(), NodeStatus::SUCCESS);
+
+  // Only modes defined by the official protocol may reach the publisher.
+  auto unknown_mode = saved_hooks.first().toObject();
+  unknown_mode.insert("mode", 2);
+  invalid.insert("hooks", QJsonArray{unknown_mode});
+  ASSERT_TRUE(invalid_file.open(QIODevice::WriteOnly));
+  ASSERT_GT(invalid_file.write(QJsonDocument(invalid).toJson()), 0);
+  invalid_file.close();
+  chooseFile(load, invalid_file.fileName());
+  ASSERT_TRUE(QTest::qWaitFor(
+      [&] { return message->text().contains("invalid node or hook"); }));
   ASSERT_EQ(hooks->topLevelItemCount(), 0);
   ASSERT_EQ(replacement.tickOnce(), NodeStatus::SUCCESS);
 
@@ -594,6 +611,91 @@ TEST(MonitorTest, structuredBlackboard) {
   ASSERT_TRUE(QTest::qWaitFor([&] { return !monitor.needsDisconnect(); }));
 }
 
+TEST(MonitorTest, dummyPresetUsesOneOfficialHookPerInstance) {
+  QDomDocument document;
+  ASSERT_TRUE(document.setContent(QStringLiteral(R"(
+<root BTCPP_format="4" main_tree_to_execute="Main">
+  <BehaviorTree ID="Main">
+    <Sequence>
+      <SubTree ID="Worker" name="First" count="{total}" effects="{after}"/>
+      <SubTree ID="Worker" name="Second" count="{total}" effects="{after}"/>
+    </Sequence>
+  </BehaviorTree>
+  <BehaviorTree ID="Worker">
+    <Script name="Bump" code="count += 1" _post="effects += 1"/>
+  </BehaviorTree>
+</root>)")));
+  BT::BehaviorTreeFactory factory;
+  auto tree = factory.createTreeFromText(
+      makeDebugXml(document).toString().toStdString());
+  const auto board = tree.rootBlackboard();
+  board->set("total", 0);
+  board->set("after", 0);
+  const auto nodes = tree.getNodesByPath("*Bump");
+  ASSERT_EQ(nodes.size(), 2);
+  const int uid = nodes.front()->UID();
+  auto [publisher, port] = startPublisher(tree);
+  MonitorSession session;
+  QString activity;
+  QObject::connect(&session, &MonitorSession::activityChanged,
+                   [&](const QString& text) { activity = text; });
+  session.connectToPublisher("127.0.0.1", port);
+  ASSERT_TRUE(QTest::qWaitFor(
+      [&] { return session.state() == MonitorSession::State::Connected; }));
+  ASSERT_EQ(tree.tickOnce(), NodeStatus::SUCCESS);
+  ASSERT_EQ(board->get<int>("total"), 2);
+  ASSERT_EQ(board->get<int>("after"), 2);
+
+  // Two clicks before either reply must not install competing outcomes.
+  session.setDummy(uid, NodeStatus::SUCCESS, false);
+  session.setDummy(uid, NodeStatus::FAILURE, false);
+  QTemporaryDir dir;
+  const auto path = dir.filePath("dummy.bthooks");
+  ASSERT_TRUE(QTest::qWaitFor([&] { return !session.hooks().empty(); }));
+  session.saveHooks(path);
+  ASSERT_TRUE(QTest::qWaitFor([&] { return QFile::exists(path); }));
+  const auto hooks = session.hooks();
+  ASSERT_EQ(hooks.size(), 1);
+  ASSERT_TRUE(hooks.front().dummy);
+  ASSERT_EQ(hooks.front().dummy->target_uid, uid);
+  ASSERT_EQ(hooks.front().dummy->result, "SUCCESS");
+  ASSERT_EQ(hooks.front().key.first,
+            session.tree().dummy_gates.at(uid).success);
+  QFile file(path);
+  ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+  const auto saved =
+      QJsonDocument::fromJson(file.readAll()).object().value("hooks").toArray();
+  ASSERT_EQ(saved.size(), 1);
+  const auto command = saved.first().toObject();
+  ASSERT_EQ(command.value("mode").toInt(-1),
+            static_cast<int>(BT::Monitor::Hook::Mode::REPLACE));
+  ASSERT_EQ(command.value("position").toInt(-1),
+            static_cast<int>(BT::Monitor::Hook::Position::POST));
+  ASSERT_EQ(command.value("desired_status").toString(), "FAILURE");
+  ASSERT_EQ(tree.tickOnce(), NodeStatus::SUCCESS);
+  ASSERT_EQ(board->get<int>("total"), 3);
+  ASSERT_EQ(board->get<int>("after"), 3);
+
+  session.removeHook(hooks.front().key);
+  ASSERT_TRUE(QTest::qWaitFor([&] { return session.hooks().empty(); }));
+  session.loadHooks(path);
+  ASSERT_TRUE(QTest::qWaitFor([&] { return session.hooks().size() == 1; }));
+  ASSERT_TRUE(session.hooks().front().dummy);
+  ASSERT_EQ(tree.tickOnce(), NodeStatus::SUCCESS);
+  ASSERT_EQ(board->get<int>("total"), 4);
+  ASSERT_EQ(board->get<int>("after"), 4);
+  session.setDummy(uid, NodeStatus::FAILURE, false);
+  ASSERT_TRUE(QTest::qWaitFor(
+      [&] { return activity.contains("Remove the existing dummy"); }));
+  ASSERT_EQ(session.hooks().size(), 1);
+  session.disconnectGracefully();
+  ASSERT_TRUE(QTest::qWaitFor(
+      [&] { return session.state() == MonitorSession::State::Disconnected; }));
+  ASSERT_EQ(tree.tickOnce(), NodeStatus::SUCCESS);
+  ASSERT_EQ(board->get<int>("total"), 6);
+  ASSERT_EQ(board->get<int>("after"), 6);
+}
+
 struct NodeReplacementCase {
   const char* name;
   QString xml_node;
@@ -616,18 +718,29 @@ TEST_P(NodeReplacementTest, nodeReplacement) {
   factory.registerNodeType<ReplacementStatefulAction>("Stateful", &calls);
   factory.registerNodeType<ReplacementThreadedAction>("Threaded", &threaded);
   factory.registerNodeType<ReplacementCoroutine>("Coroutine", &calls);
-  factory.registerBehaviorTreeFromText(
+  QDomDocument document;
+  ASSERT_TRUE(document.setContent(
       QStringLiteral(
           "<root BTCPP_format='4'><BehaviorTree ID='Main'>%1</BehaviorTree>"
           "<BehaviorTree ID='Worker'><Probe/></BehaviorTree></root>")
-          .arg(xml_node)
-          .toStdString());
+          .arg(xml_node)));
+  document.documentElement()
+      .firstChildElement()
+      .firstChildElement()
+      .setAttribute("name", "Original");
+  factory.registerBehaviorTreeFromText(
+      makeDebugXml(document).toString().toStdString());
   auto tree = factory.createTree("Main");
+  const auto& originals = tree.subtrees.front()->nodes;
+  const auto target =
+      std::find_if(originals.begin(), originals.end(),
+                   [](const auto& node) { return node->name() == "Original"; });
+  ASSERT_NE(target, originals.end());
+  const int uid = (*target)->UID();
   auto [publisher, port] = startPublisher(tree);
   SidepanelMonitor monitor(nullptr, "127.0.0.1", QString::number(port));
   monitor.show();
   auto* nodes = monitor.findChild<QComboBox*>("monitorNode");
-  const int uid = tree.rootNode()->UID();
   monitor.on_Connect();
   ASSERT_TRUE(QTest::qWaitFor([&] { return nodes->findData(uid) >= 0; }));
   monitor.findChild<QTabWidget*>("monitorTools")->setCurrentIndex(1);
@@ -645,11 +758,18 @@ TEST_P(NodeReplacementTest, nodeReplacement) {
   ASSERT_EQ(calls, 0);
   ASSERT_EQ(threaded.calls.load(), pre_tick_callback ? 0 : 1);
 
-  mode->setCurrentIndex(static_cast<int>(BT::Monitor::Hook::Mode::DUMMY));
+  QTest::mouseClick(monitor.findChild<QPushButton*>("monitorRemoveHook"),
+                    Qt::LeftButton);
+  ASSERT_TRUE(QTest::qWaitFor([&] { return hooks->topLevelItemCount() == 0; }));
+  ASSERT_GE(mode->findText("Run as dummy"), 0);
+  mode->setCurrentIndex(mode->findText("Run as dummy"));
   QTest::mouseClick(monitor.findChild<QPushButton*>("monitorSetHook"),
                     Qt::LeftButton);
-  ASSERT_TRUE(QTest::qWaitFor(
-      [&] { return hooks->topLevelItem(0)->text(1).contains("Dummy"); }));
+  ASSERT_TRUE(QTest::qWaitFor([&] {
+    return hooks->topLevelItemCount() == 1 &&
+           hooks->topLevelItem(0)->text(1).contains("Dummy");
+  }));
+  ASSERT_EQ(hooks->topLevelItem(0)->text(0), nodes->currentText());
   ASSERT_EQ(tree.tickExactlyOnce(), NodeStatus::FAILURE);
   ASSERT_EQ(calls, 0);
   ASSERT_EQ(threaded.calls.load(), pre_tick_callback ? 0 : 1);
@@ -681,16 +801,19 @@ TEST_P(RunningBranchTest, dummyStopsRunningBranch) {
   probe.hold = true;
   BT::BehaviorTreeFactory factory;
   factory.registerNodeType<ReplacementThreadedAction>("Threaded", &probe);
-  auto tree = factory.createTreeFromText(R"(
+  QDomDocument document;
+  ASSERT_TRUE(document.setContent(QStringLiteral(R"(
 <root BTCPP_format="4">
   <BehaviorTree ID="Main">
     <Sequence><Threaded calls="{count}"/></Sequence>
   </BehaviorTree>
-</root>)");
+</root>)")));
+  auto tree = factory.createTreeFromText(
+      makeDebugXml(document).toString().toStdString());
   tree.rootBlackboard()->set("count", 0);
-  const auto* control = static_cast<BT::ControlNode*>(tree.rootNode());
-  const auto* leaf = control->children().front();
-  const int uid = (replace_parent ? tree.rootNode() : leaf)->UID();
+  const auto leaf = tree.getNodesByPath<ReplacementThreadedAction>("*").at(0);
+  const auto parent = tree.getNodesByPath<BT::SequenceNode>("*").at(0);
+  const int uid = replace_parent ? parent->UID() : leaf->UID();
   auto [publisher, port] = startPublisher(tree);
   SidepanelMonitor monitor(nullptr, "127.0.0.1", QString::number(port));
   monitor.show();
@@ -705,7 +828,8 @@ TEST_P(RunningBranchTest, dummyStopsRunningBranch) {
   auto* phase = monitor.findChild<QComboBox*>("monitorHookPosition");
   phase->setCurrentIndex(1);
   auto* mode = monitor.findChild<QComboBox*>("monitorHookMode");
-  mode->setCurrentIndex(static_cast<int>(BT::Monitor::Hook::Mode::DUMMY));
+  ASSERT_GE(mode->findText("Run as dummy"), 0);
+  mode->setCurrentIndex(mode->findText("Run as dummy"));
   ASSERT_EQ(phase->currentIndex(), 0);
   ASSERT_TRUE(!phase->isEnabled());
   auto* result = monitor.findChild<QComboBox*>("monitorHookResult");
@@ -730,10 +854,11 @@ TEST_P(RunningBranchTest, dummyStopsRunningBranch) {
   ASSERT_EQ(tree.tickWhileRunning(), NodeStatus::SUCCESS);
   ASSERT_EQ(tree.rootBlackboard()->get<int>("count"), 2);
 
+  result->setCurrentIndex(result->findData(QString("SUCCESS")));
   monitor.findChild<QCheckBox*>("monitorHookOnce")->setChecked(true);
   QTest::mouseClick(set, Qt::LeftButton);
   ASSERT_TRUE(QTest::qWaitFor([&] { return hooks->topLevelItemCount() == 1; }));
-  ASSERT_EQ(tree.tickExactlyOnce(), NodeStatus::FAILURE);
+  ASSERT_EQ(tree.tickExactlyOnce(), NodeStatus::SUCCESS);
   ASSERT_EQ(probe.calls.load(), 2);
   ASSERT_EQ(tree.tickWhileRunning(), NodeStatus::SUCCESS);
   ASSERT_EQ(tree.rootBlackboard()->get<int>("count"), 3);

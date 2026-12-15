@@ -8,6 +8,7 @@
 #include <QObject>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -27,6 +28,11 @@ class MonitorSession : public QObject {
   using HookMode = BT::Monitor::Hook::Mode;
   using HookKey = std::pair<int, int>;  // Runtime node UID and hook position
 
+  struct Dummy {
+    int target_uid;
+    QString result;
+  };
+
   struct Hook {
     HookKey key;
     HookMode mode;
@@ -34,6 +40,7 @@ class MonitorSession : public QObject {
     bool enabled;
     bool once;
     bool paused;
+    std::optional<Dummy> dummy;
   };
 
   struct StatusChange {
@@ -58,6 +65,7 @@ class MonitorSession : public QObject {
   bool canResume(HookKey key) const;
 
   void setHook(HookKey key, HookMode mode, NodeStatus result, bool once);
+  void setDummy(int target_uid, NodeStatus result, bool once);
   void removeHook(HookKey key);
   void resumeHook(HookKey key, NodeStatus result, bool once);
   void saveHooks(const QString& path);
@@ -90,8 +98,7 @@ class MonitorSession : public QObject {
 
   void tick();
   void closeConnection(const QString& message = {});
-  void enqueue(RequestType type, QByteArray body = {}, OnReply on_reply = {},
-               std::set<int> installing_uids = {});
+  void enqueue(RequestType type, QByteArray body = {}, OnReply on_reply = {});
   void schedulePoll();
   void processRequest();
   void receivePublisher();
@@ -101,7 +108,10 @@ class MonitorSession : public QObject {
   void receiveHooks(const QByteArray& payload);
   void hitHook(int uid);
   bool validHookKey(HookKey key) const;
-  void installHooks(const QJsonArray& commands, const QString& message);
+  void mergeHooks(std::map<HookKey, QJsonObject> imported,
+                  const QString& message);
+  void installHooks(const QJsonArray& commands, const QString& message,
+                    bool continue_merge = false);
   void fetchTransitions(bool final_batch);
   void appendTransitions(const QByteArray& payload);
   void finishRecording(const QString& message = {});

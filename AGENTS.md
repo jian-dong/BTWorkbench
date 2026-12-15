@@ -1,6 +1,7 @@
 # Behavior Tree Workbench development
 
 - Work from the public BehaviorTree.CPP source for XML, publisher protocol and log formats. Record the runtime version used for verification.
+- Keep the executor on the latest unmodified official BehaviorTree.CPP release only. Maintain one supported version without compatibility branches or preset migrations. Never require a fork, runtime patch, custom publisher, or Workbench-specific node plugin. Build and test Workbench against the official revision and use only its public protocol. Keep any debug XML transformation opt-in and separate from normal saves.
 - Keep the existing Qt scene and editor unless a tested change requires replacement. Keep tree ordering, subtree remappings and runtime UID mapping covered by tests.
 - Keep editor data, runtime transport, replay decoding and widgets in their respective modules. Monitor mode is read-only until the user explicitly chooses an execution-control operation.
 - After changing behavior, build with CMake and run `QT_QPA_PLATFORM=offscreen ./build/test/workbench_tests`. Include an actual BehaviorTree.CPP runtime in compatibility tests. Use loopback publishers for debugger tests.

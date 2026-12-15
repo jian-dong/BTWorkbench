@@ -99,6 +99,10 @@ void SidepanelMonitor::setupMonitorControls() {
   _mode = new QComboBox(debug);
   _mode->setObjectName("monitorHookMode");
   _mode->addItems({tr("Breakpoint"), tr("Replace result")});
+  _mode->setToolTip(
+      tr("Replace result uses the node's callbacks. For threaded "
+         "actions or running branches, load a copy made with "
+         "Export Debug XML and choose Run as dummy."));
   _result = new QComboBox(debug);
   _result->setObjectName("monitorHookResult");
   _result->addItem(tr("Continue normally"), "SKIPPED");
@@ -176,15 +180,30 @@ void SidepanelMonitor::setupMonitorControls() {
           [this] { resumeHook(NodeStatus::FAILURE); });
   connect(_node, qOverload<int>(&QComboBox::activated), this,
           &SidepanelMonitor::focusSelectedNode);
+  connect(_node, qOverload<int>(&QComboBox::currentIndexChanged), this,
+          [this](int index) {
+            const bool supported =
+                index >= 0 &&
+                _session.tree().dummy_gates.count(_node->currentData().toInt());
+            const int dummy = _mode->findData("dummy");
+            if (supported && dummy < 0) {
+              _mode->addItem(tr("Run as dummy"), "dummy");
+            } else if (!supported && dummy >= 0) {
+              if (_mode->currentIndex() == dummy) {
+                _mode->setCurrentIndex(0);
+              }
+              _mode->removeItem(dummy);
+            }
+          });
   connect(_hooks, &QTreeWidget::itemSelectionChanged, this,
           [this] { selectHook(); });
   connect(_mode, qOverload<int>(&QComboBox::currentIndexChanged), this,
           [this](int mode) {
-            const bool dummy = mode == static_cast<int>(HookMode::DUMMY);
+            const bool dummy = _mode->currentData() == "dummy";
+            _position->setEnabled(!dummy);
             if (dummy) {
               _position->setCurrentIndex(0);
             }
-            _position->setEnabled(!dummy);
             if (mode != static_cast<int>(HookMode::BREAKPOINT) &&
                 _result->currentIndex() == 0) {
               _result->setCurrentIndex(1);
@@ -244,17 +263,6 @@ void SidepanelMonitor::updateControls() {
   ui->lineEdit_server->setEnabled(idle);
   const bool active = _session.state() == State::Connected;
   _tools->setEnabled(active);
-  const int dummy_index = static_cast<int>(HookMode::DUMMY);
-  if (active && _session.tree().supports_dummy_hooks) {
-    if (_mode->count() == dummy_index) {
-      _mode->addItem(tr("Run as dummy"));
-    }
-    _mode->setToolTip(
-        tr("Skip the node's execution and return the selected result."));
-  } else {
-    _mode->removeItem(dummy_index);
-    _mode->setToolTip(tr("Run as dummy requires the Workbench runtime patch."));
-  }
   _record_button->setEnabled(active &&
                              (_session.recording() == Recording::Inactive ||
                               _session.recording() == Recording::Active));
@@ -364,8 +372,17 @@ void SidepanelMonitor::displayTree() {
         uid,
         tr("%1 / %2 [%3]").arg(location.tree, node->instance_name).arg(uid));
   }
+  // Keep original targets easy to find. The actual control nodes remain
+  // available for inspecting breakpoints from the publisher.
   for (const auto& [uid, label] : _node_labels) {
-    _node->addItem(label, uid);
+    if (tree.dummy_gates.count(uid)) {
+      _node->addItem(label, uid);
+    }
+  }
+  for (const auto& [uid, label] : _node_labels) {
+    if (!tree.dummy_gates.count(uid)) {
+      _node->addItem(label, uid);
+    }
   }
   _node->setCurrentIndex(-1);
   updateObservation();
@@ -493,14 +510,15 @@ void SidepanelMonitor::renderHooks() {
   _hooks->clear();
   for (const auto& hook : _session.hooks()) {
     const auto [uid, position] = hook.key;
-    const auto label = _node_labels.find(uid);
+    const auto label =
+        _node_labels.find(hook.dummy ? hook.dummy->target_uid : uid);
     if (label == _node_labels.end()) {
       continue;
     }
     const bool breakpoint = hook.mode == HookMode::BREAKPOINT;
     QString mode = tr("Breakpoint");
-    if (hook.mode == HookMode::DUMMY) {
-      mode = tr("Dummy returns %1").arg(hook.result);
+    if (hook.dummy) {
+      mode = tr("Dummy %1").arg(hook.dummy->result);
     } else if (hook.mode == HookMode::REPLACE) {
       mode = tr("Replace with %1").arg(hook.result);
     }
@@ -511,7 +529,9 @@ void SidepanelMonitor::renderHooks() {
       mode = tr("Disabled • %1").arg(mode);
     }
     auto* item = new QTreeWidgetItem(
-        _hooks, {label->second, tr("%1 • %2").arg(phaseText(position), mode)});
+        _hooks,
+        {label->second,
+         tr("%1 • %2").arg(phaseText(hook.dummy ? 0 : position), mode)});
     item->setData(0, Qt::UserRole, uid);
     item->setData(1, Qt::UserRole, position);
     item->setData(0, Qt::UserRole + 1, breakpoint);
@@ -554,21 +574,26 @@ void SidepanelMonitor::updateResumeControls() {
 void SidepanelMonitor::selectHook(bool focus) {
   const auto key = selectedHook();
   updateResumeControls();
-  if (key) {
-    _node->setCurrentIndex(_node->findData(key->first));
-    _position->setCurrentIndex(key->second);
-    const auto& location = _session.tree().nodes_by_uid.at(key->first);
-    for (const auto& hook : _session.hooks()) {
-      if (hook.key == *key) {
-        _mode->setCurrentIndex(static_cast<int>(hook.mode));
-        _result->setCurrentIndex(std::max(0, _result->findData(hook.result)));
-        _once->setChecked(hook.once);
-        break;
-      }
+  if (!key) {
+    return;
+  }
+  for (const auto& hook : _session.hooks()) {
+    if (hook.key != *key) {
+      continue;
     }
+    const int uid = hook.dummy ? hook.dummy->target_uid : key->first;
+    _node->setCurrentIndex(_node->findData(uid));
+    _mode->setCurrentIndex(hook.dummy ? _mode->findData("dummy")
+                                      : static_cast<int>(hook.mode));
+    _position->setCurrentIndex(hook.dummy ? 0 : key->second);
+    const auto result = hook.dummy ? hook.dummy->result : hook.result;
+    _result->setCurrentIndex(std::max(0, _result->findData(result)));
+    _once->setChecked(hook.once);
     if (focus) {
+      const auto& location = _session.tree().nodes_by_uid.at(uid);
       emit focusRuntimeNode(location.tree, location.index);
     }
+    break;
   }
 }
 
@@ -578,10 +603,14 @@ void SidepanelMonitor::applyHook() {
     _info->setText(tr("Select a node before setting a hook."));
     return;
   }
-  _session.setHook(*key, static_cast<HookMode>(_mode->currentIndex()),
-                   BT::convertFromString<NodeStatus>(
-                       _result->currentData().toString().toStdString()),
-                   _once->isChecked());
+  const auto result = BT::convertFromString<NodeStatus>(
+      _result->currentData().toString().toStdString());
+  if (_mode->currentData() == "dummy") {
+    _session.setDummy(key->first, result, _once->isChecked());
+  } else {
+    _session.setHook(*key, static_cast<HookMode>(_mode->currentIndex()), result,
+                     _once->isChecked());
+  }
 }
 
 void SidepanelMonitor::saveHookConfiguration() {
@@ -609,6 +638,16 @@ void SidepanelMonitor::removeSelectedHook() {
   const auto key = selectedNodeHook();
   if (!key) {
     _info->setText(tr("Select a node and phase to remove its hook."));
+    return;
+  }
+  if (_mode->currentData() == "dummy") {
+    for (const auto& hook : _session.hooks()) {
+      if (hook.dummy && hook.dummy->target_uid == key->first) {
+        _session.removeHook(hook.key);
+        return;
+      }
+    }
+    _info->setText(tr("This node has no dummy to remove."));
     return;
   }
   _session.removeHook(*key);

@@ -26,6 +26,7 @@ constexpr int TransitionBufferLimit = 1000;
 constexpr qint64 MaxFrameBytes = 32 * 1024 * 1024;
 
 using namespace BT::Monitor;
+constexpr int Post = static_cast<int>(BT::Monitor::Hook::Position::POST);
 
 std::optional<std::vector<QByteArray>> readMessage(zmq::socket_t& socket) {
   zmq::message_t frame;
@@ -79,15 +80,11 @@ QByteArray hookTreeIdentity(const RuntimeTree& tree) {
       .toHex();
 }
 
-bool validHookOptions(const QJsonObject& hook, bool supports_dummy_hooks) {
+bool validHookOptions(const QJsonObject& hook) {
   const int mode = hook.value("mode").toInt(-1);
   const auto status = hook.value("desired_status").toString();
-  const bool dummy =
-      mode == static_cast<int>(MonitorSession::HookMode::DUMMY) &&
-      supports_dummy_hooks && hook.value("position").toInt(-1) == 0;
   return (mode == static_cast<int>(MonitorSession::HookMode::BREAKPOINT) ||
-          mode == static_cast<int>(MonitorSession::HookMode::REPLACE) ||
-          dummy) &&
+          mode == static_cast<int>(MonitorSession::HookMode::REPLACE)) &&
          (status == "SUCCESS" || status == "FAILURE" ||
           (status == "SKIPPED" &&
            mode == static_cast<int>(MonitorSession::HookMode::BREAKPOINT))) &&
@@ -261,9 +258,8 @@ void MonitorSession::closeConnection(const QString& message) {
 }
 
 void MonitorSession::enqueue(RequestType type, QByteArray body,
-                             OnReply on_reply, std::set<int> installing_uids) {
-  _queue.push_back(
-      {type, std::move(body), std::move(on_reply), std::move(installing_uids)});
+                             OnReply on_reply) {
+  _queue.push_back({type, std::move(body), std::move(on_reply), {}});
 }
 
 void MonitorSession::tick() {
@@ -501,12 +497,20 @@ std::vector<MonitorSession::Hook> MonitorSession::hooks() const {
     const auto item = value.toObject();
     const HookKey key{item.value("uid").toInt(-1),
                       item.value("position").toInt(-1)};
-    if (validHookKey(key)) {
+    if (validHookKey(key) && validHookOptions(item)) {
       hooks.push_back({key, static_cast<HookMode>(item.value("mode").toInt()),
                        item.value("desired_status").toString(),
                        item.value("enabled").toBool(),
                        item.value("once").toBool(),
-                       _paused_hooks.count(key) != 0});
+                       _paused_hooks.count(key) != 0, std::nullopt});
+      auto& hook = hooks.back();
+      const auto target = _tree.targets_by_gate.find(key.first);
+      if (target != _tree.targets_by_gate.end() && key.second == Post &&
+          hook.mode == HookMode::REPLACE && hook.result == "FAILURE") {
+        const auto& gates = _tree.dummy_gates.at(target->second);
+        hook.dummy = Dummy{target->second,
+                           key.first == gates.success ? "SUCCESS" : "FAILURE"};
+      }
     }
   }
   return hooks;
@@ -594,15 +598,13 @@ void MonitorSession::setHook(HookKey key, HookMode kind, NodeStatus result,
     return;
   }
   const int mode = static_cast<int>(kind);
-  const bool dummy = mode == static_cast<int>(MonitorSession::HookMode::DUMMY);
   const auto desired = QString::fromStdString(BT::toStr(result));
   if (mode != static_cast<int>(MonitorSession::HookMode::BREAKPOINT) &&
       desired == "SKIPPED") {
     emit activityChanged(tr("Choose Success or Failure for a replacement."));
     return;
   }
-  if ((kind != HookMode::BREAKPOINT && kind != HookMode::REPLACE && !dummy) ||
-      (dummy && (!_tree.supports_dummy_hooks || position != 0)) ||
+  if ((kind != HookMode::BREAKPOINT && kind != HookMode::REPLACE) ||
       (result != NodeStatus::SUCCESS && result != NodeStatus::FAILURE &&
        !(kind == HookMode::BREAKPOINT && result == NodeStatus::SKIPPED))) {
     emit activityChanged(tr("Invalid hook options for this executor."));
@@ -622,17 +624,33 @@ void MonitorSession::setHook(HookKey key, HookMode kind, NodeStatus result,
       return;
     }
   }
-  installHooks(QJsonArray{QJsonObject{{"uid", uid},
-                                      {"position", position},
-                                      {"mode", mode},
-                                      {"enabled", true},
-                                      {"once", once},
-                                      {"desired_status", desired}}},
-               dummy ? tr("Dummy installed.") : tr("Hook installed."));
+  const QJsonObject command{{"uid", uid},   {"position", position},
+                            {"mode", mode}, {"enabled", true},
+                            {"once", once}, {"desired_status", desired}};
+  if (position == Post && _tree.targets_by_gate.count(uid)) {
+    mergeHooks({{key, command}}, tr("Hook installed."));
+  } else {
+    installHooks(QJsonArray{command}, tr("Hook installed."));
+  }
+}
+
+void MonitorSession::setDummy(int target_uid, NodeStatus result, bool once) {
+  const auto it = _tree.dummy_gates.find(target_uid);
+  if (_state != State::Connected || it == _tree.dummy_gates.end() ||
+      (result != NodeStatus::SUCCESS && result != NodeStatus::FAILURE)) {
+    emit activityChanged(
+        tr("Select a debug XML node and choose Success or Failure."));
+    return;
+  }
+  const int gate =
+      result == NodeStatus::SUCCESS ? it->second.success : it->second.failure;
+  // A gate can still be SUCCESS from the last RUNNING tick. Only POST
+  // reliably fires on each visit, including the tick that should halt it.
+  setHook({gate, Post}, HookMode::REPLACE, NodeStatus::FAILURE, once);
 }
 
 void MonitorSession::installHooks(const QJsonArray& commands,
-                                  const QString& message) {
+                                  const QString& message, bool continue_merge) {
   auto payload = QJsonDocument(commands).toJson(QJsonDocument::Compact);
   if (payload.size() > MaxFrameBytes) {
     emit activityChanged(
@@ -643,8 +661,8 @@ void MonitorSession::installHooks(const QJsonArray& commands,
   for (const auto command : commands) {
     installing_uids.insert(command.toObject().value("uid").toInt());
   }
-  enqueue(
-      HOOK_INSERT, payload,
+  Request request{
+      HOOK_INSERT, std::move(payload),
       [this, commands, message](const QByteArray&) {
         std::set<int> early;
         for (const auto& value : commands) {
@@ -672,7 +690,14 @@ void MonitorSession::installHooks(const QJsonArray& commands,
           hitHook(uid);
         }
       },
-      std::move(installing_uids));
+      std::move(installing_uids)};
+  // Keep a checked merge's DUMP and INSERT adjacent. Otherwise a second click
+  // could observe the same old snapshot and install the opposite gate too.
+  if (continue_merge) {
+    _queue.push_front(std::move(request));
+  } else {
+    _queue.push_back(std::move(request));
+  }
 }
 
 void MonitorSession::saveHooks(const QString& path) {
@@ -692,7 +717,7 @@ void MonitorSession::saveHooks(const QString& path) {
       const auto location = _tree.nodes_by_uid.find(hook.take("uid").toInt(-1));
       const int position = hook.value("position").toInt(-1);
       if (location == _tree.nodes_by_uid.end() || position < 0 ||
-          position > 1 || !validHookOptions(hook, _tree.supports_dummy_hooks)) {
+          position > 1 || !validHookOptions(hook)) {
         emit activityChanged(
             tr("The executor returned a hook that Workbench cannot save."));
         return;
@@ -778,15 +803,8 @@ void MonitorSession::loadHooks(const QString& path) {
     const auto node =
         resolved_nodes.find({_tree.subtrees[subtree].name, index});
     const auto position = hook.value("position").toInt(-1);
-    if (hook.value("mode").toInt(-1) ==
-            static_cast<int>(MonitorSession::HookMode::DUMMY) &&
-        !_tree.supports_dummy_hooks) {
-      emit activityChanged(
-          tr("This hook configuration requires a dummy-capable executor."));
-      return;
-    }
     if (node == resolved_nodes.end() || position < 0 || position > 1 ||
-        !validHookOptions(hook, _tree.supports_dummy_hooks)) {
+        !validHookOptions(hook)) {
       emit activityChanged(
           tr("The configuration contains an invalid node or hook."));
       return;
@@ -805,9 +823,15 @@ void MonitorSession::loadHooks(const QString& path) {
     }
   }
 
+  mergeHooks(std::move(imported), tr("Hook configuration loaded."));
+}
+
+void MonitorSession::mergeHooks(std::map<HookKey, QJsonObject> imported,
+                                const QString& message) {
   enqueue(
       HOOKS_DUMP, {},
-      [this, imported = std::move(imported)](const QByteArray& response) {
+      [this, imported = std::move(imported),
+       message](const QByteArray& response) {
         if (_state != State::Connected) {
           return;
         }
@@ -848,13 +872,24 @@ void MonitorSession::loadHooks(const QString& path) {
                    "other phase."));
             return;
           }
+          const auto target = _tree.targets_by_gate.find(key.first);
+          if (key.second != Post || target == _tree.targets_by_gate.end()) {
+            continue;
+          }
+          const auto& gates = _tree.dummy_gates.at(target->second);
+          if (merged.count({gates.success, Post}) &&
+              merged.count({gates.failure, Post})) {
+            emit activityChanged(
+                tr("Remove the existing dummy before changing its result."));
+            return;
+          }
         }
         if (changes.isEmpty()) {
           emit activityChanged(
               tr("The saved hook configuration is already in effect."));
           return;
         }
-        installHooks(changes, tr("Hook configuration loaded."));
+        installHooks(changes, message, true);
       });
 }
 
