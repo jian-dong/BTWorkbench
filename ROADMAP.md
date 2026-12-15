@@ -16,7 +16,8 @@
 - [x] Verify FileLogger2 and SQLite replay, including filtering, variable speed, running time and per-status counts.
 - [x] Verify include editing, per-file saves, XML preferences, hierarchy and port diagnostics, themes, shortcuts and graph image export.
 - [x] Verify saved debugger hooks, quick breakpoint responses, structured Blackboard entries, and the independent replay timeline and JSON export.
-- [x] Verify runtime dummy results and restoration for threaded actions and running branches on the patched 4.11.1 executor.
+- [x] Build against the latest official BehaviorTree.CPP release only. Verify the source digest for both downloaded and local builds and check the upstream tag in CI.
+- [x] Export a separate debug XML using built-in nodes and verify one-hook dummy results, running-branch cancellation, per-instance subtree remapping and restoration on unmodified 4.11.2. [Verification](docs/research/04-official-runtime.md)
 - [x] Run the Workbench suites directly with GoogleTest in CI, using a pinned test submodule.
 - [x] Verify monitor session lifecycle and protocol handling directly with a scripted loopback publisher, alongside the real runtime debugger tests.
 - [x] Verify project save scope, retained edits in other files, and recovery after a partial commit.

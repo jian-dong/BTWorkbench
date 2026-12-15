@@ -1,5 +1,7 @@
 # Runtime and regression evidence
 
+This is the historical 4.11.1 record. The [current verification](04-official-runtime.md) uses the unmodified official release for both Workbench and the executor.
+
 ## Loopback publisher
 
 `monitor_test` drives the monitor against an actual BehaviorTree.CPP 4.11.1 `Groot2Publisher`. The fixture binds to `127.0.0.1`, instantiates the same subtree twice, seeds an integer blackboard entry, and registers a local action with a tick counter. The test exercises discovery, live statuses, blackboard display, a pre-tick breakpoint, status replacement, transition recording, and cleanup when disconnecting. A replacement publisher on the same TCP port exercises rediscovery after a disconnect. Execution mutations are confined to the fixture.
@@ -64,7 +66,7 @@ Both executables declare Qt 6 and SQLite. The default executable also declares `
 
 ## Runtime dummy hooks
 
-The monitor-enabled build used public BehaviorTree.CPP 4.11.1 at `365b2e499d34ba1220588188a7aa045158909b0f` with the [Workbench patch](../../patches/behavior-tree-cpp-dummy.patch). The source checkout passed `git apply --check` and remained clean after configuration. The no-monitor build used the same revision without the patch.
+The monitor-enabled build used public BehaviorTree.CPP 4.11.1 at `365b2e499d34ba1220588188a7aa045158909b0f` with the former Workbench patch (`patches/behavior-tree-cpp-dummy.patch` at Workbench commit `e947330a`). The source checkout passed `git apply --check` and remained clean after configuration. The no-monitor build used the same revision without the patch.
 
 `nm -C` and `readelf --debug-dump=frames` located the corresponding function names and unwind row indices in the rebuilt `monitor_test` executable. REA `inspect_elf_unwind_ranges` examined the same ELF at offsets 2564 and 3565 with a limit of one row per call. The executable SHA-256 was `3187bcfd715b6dd7c4d1bd91a9a1f99505928d99ed94e49be39a17a69c306713`.
 
