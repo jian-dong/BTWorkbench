@@ -4,6 +4,8 @@ Behavior Tree Workbench is a C++ and Qt editor, monitor, debugger, and log viewe
 
 [Download the Linux x86-64 AppImage](https://github.com/jian-dong/BTWorkbench/releases/latest) · [Report a Workbench issue](https://github.com/jian-dong/BTWorkbench/issues)
 
+Thanks for reporting issues. I read every report, even when I don't have time to work on a fix.
+
 The [roadmap](ROADMAP.md) tracks verified behavior and the [feature matrix](docs/feature-matrix.md) compares public capabilities. Workbench supports only the latest unmodified official BehaviorTree.CPP release. The current build targets [4.11.2](https://github.com/BehaviorTree/BehaviorTree.CPP/commit/4a4d1ca18c2fba690e950ec2ef0a883c49162346). Both Workbench and the executor use the public API and protocol.
 
 ## Build and test on Linux
