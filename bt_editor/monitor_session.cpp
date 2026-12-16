@@ -986,6 +986,7 @@ void MonitorSession::startRecording(const QString& path) {
         }
         _last_transitions = -TransitionsPeriodMs;
         emit activityChanged(tr("Recording transitions…"));
+        emit recordingStarted(_record_file->fileName(), epoch);
         emit recordingChanged();
       });
 }
@@ -1045,6 +1046,7 @@ bool MonitorSession::commitRecording() {
 
 void MonitorSession::finishRecording(const QString& message) {
   _timer->setInterval(TimerPeriodMs);
+  bool saved = false;
   if (_record_file) {
     if (_recording != Recording::Starting) {
       auto summary = tr("Saved %1 transitions.").arg(_record_count);
@@ -1054,7 +1056,8 @@ void MonitorSession::finishRecording(const QString& message) {
       if (!message.isEmpty()) {
         summary = message + ' ' + summary;
       }
-      if (!commitRecording()) {
+      saved = commitRecording();
+      if (!saved) {
         summary = _record_file->errorString();
       }
       emit activityChanged(summary);
@@ -1062,5 +1065,6 @@ void MonitorSession::finishRecording(const QString& message) {
     _record_file.reset();
   }
   _recording = Recording::Inactive;
+  emit recordingFinished(saved);
   emit recordingChanged();
 }

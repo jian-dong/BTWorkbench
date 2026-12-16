@@ -92,6 +92,11 @@ ReplayFileResult readLogFile(const QString& path,
             "SidepanelReplay", "The file changed while it was being read.");
       } else {
         result.log = Replay::read(content);
+        QFile samples(path + ".clock.csv");
+        if (result.log->recordedDurationUsec && QFileInfo(samples).isFile() &&
+            samples.open(QIODevice::ReadOnly)) {
+          result.log->loadSimulationClock(samples);
+        }
       }
     }
   } catch (const std::exception& exception) {
@@ -134,6 +139,12 @@ class ReplayTransitionModel : public QAbstractTableModel {
     endResetModel();
   }
 
+  void switchClock() {
+    beginResetModel();
+    _log.switchClock();
+    endResetModel();
+  }
+
   int rowCount(const QModelIndex& parent = {}) const override {
     return parent.isValid() ? 0 : static_cast<int>(_log.transitions.size());
   }
@@ -173,10 +184,10 @@ class ReplayTransitionModel : public QAbstractTableModel {
           return QString::number(transition.timeUsec / 1000000.0, 'f', 6);
         }
         if (role == Qt::ToolTipRole &&
-            _log.epochUsec <=
-                std::numeric_limits<qint64>::max() - transition.timeUsec) {
+            _log.epochUsec <= std::numeric_limits<qint64>::max() -
+                                  _log.wallTimeUsec(index.row())) {
           return SidepanelReplay::tr("Source timestamp (µs): %1")
-              .arg(_log.epochUsec + transition.timeUsec);
+              .arg(_log.epochUsec + _log.wallTimeUsec(index.row()));
         }
         break;
       case 1:
@@ -286,6 +297,13 @@ SidepanelReplay::SidepanelReplay(QWidget* parent)
       _filter(new ReplayTransitionFilter(_log, this)),
       _playTimer(new QTimer(this)) {
   ui->setupUi(this);
+  connect(ui->replayClock, &QComboBox::currentIndexChanged, this,
+          [this](int index) {
+            if (_log.alternate && _log.simulationTime != (index == 1)) {
+              _tableModel->switchClock();
+              resetTimeline();
+            }
+          });
 
   _filter->setSourceModel(_tableModel);
   connect(_tableModel, &QAbstractItemModel::modelAboutToBeReset, _filter,
@@ -361,6 +379,10 @@ void SidepanelReplay::clear() {
 }
 
 void SidepanelReplay::resetTimeline() {
+  const QSignalBlocker blockClock(ui->replayClock);
+  ui->replayClock->setCurrentIndex(_log.simulationTime ? 1 : 0);
+  ui->replayClock->setEnabled(_log.alternate.has_value());
+  ui->replayClock->setVisible(_log.alternate.has_value());
   const auto changes = _timeline.reset();
   const bool loaded = !_log.nodes.empty();
   const bool canPlay = !_log.transitions.empty() || _log.recordedDurationUsec;

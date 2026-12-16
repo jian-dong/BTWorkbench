@@ -14,6 +14,7 @@ The Workbench's Groot2 feature comparison uses the vendor's public documentation
 | GoogleTest 1.18.0, submodule `063de7e9578f82b369302001269680b4b1553359` | Test runner and assertions in `workbench_tests` | BSD 3-Clause. See the [submodule license](https://github.com/google/googletest/blob/063de7e9578f82b369302001269680b4b1553359/LICENSE). |
 | cppzmq and libzmq | C++ headers and dynamically linked ZeroMQ library | MIT for cppzmq and MPL-2.0 for the verified libzmq 4.3.5 package. See the `cppzmq-dev` and `libzmq3-dev` distribution notices. |
 | SQLite | Dynamically linked system library for log databases | SQLite core is public domain. System package notices cover distribution packaging separately. |
+| Python 3, ROS 2 `rclpy` and `rosgraph_msgs` | Optional system components for sampling the ROS 2 clock during recording | Installed separately. Python carries its distribution's notices. Both ROS 2 packages declare Apache License 2.0 in their Kilted package manifests. |
 | REA | Development and verification tool | Installed separately. Neither packaged nor linked by the Workbench. |
 
 The CMake installer includes this notice and the dependency license files under `licenses/`. Qt 6, libzmq and SQLite are system shared libraries. A build with a different dependency checkout should include notices for the versions it uses.

@@ -83,6 +83,8 @@ class MonitorSession : public QObject {
   void hooksChanged();
   void breakpointReached(MonitorSession::HookKey key);
   void recordingChanged();
+  void recordingStarted(const QString& path, qint64 epochUsec);
+  void recordingFinished(bool saved);
 
  private:
   using RequestType = BT::Monitor::RequestType;

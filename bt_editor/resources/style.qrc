@@ -1,5 +1,6 @@
 <RCC>
     <qresource prefix="/">
         <file>NodesStyle.json</file>
+        <file>ros_clock.py</file>
     </qresource>
 </RCC>

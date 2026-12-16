@@ -15,6 +15,7 @@ class QLabel;
 class QPushButton;
 class QTabWidget;
 class QTreeWidget;
+class RosClockCapture;
 
 class SidepanelMonitor : public QFrame {
   Q_OBJECT
@@ -91,6 +92,8 @@ class SidepanelMonitor : public QFrame {
   QPushButton* _resume_success = nullptr;
   QPushButton* _resume_failure = nullptr;
   QPushButton* _record_button = nullptr;
+  QCheckBox* _clock_enabled = nullptr;
+  RosClockCapture* _clock_capture = nullptr;
   QLabel* _info = nullptr;
   int _load_tree_timeout_ms = 1000;
   std::map<int, QString> _node_labels;

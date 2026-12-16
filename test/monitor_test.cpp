@@ -217,6 +217,32 @@ INSTANTIATE_TEST_SUITE_P(
                              "executor reports no version"}),
     [](const auto& info) { return info.param.name; });
 
+TEST(MonitorTest, simulationClockIsOptInAndMissingRosDoesNotBlockRecording) {
+  BT::BehaviorTreeFactory factory;
+  auto tree = factory.createTreeFromText(R"(
+    <root BTCPP_format="4">
+      <BehaviorTree ID="Main"><AlwaysSuccess/></BehaviorTree>
+    </root>)");
+  auto [publisher, port] = startPublisher(tree);
+  SidepanelMonitor monitor(nullptr, "127.0.0.1", QString::number(port));
+  auto* clock = monitor.findChild<QCheckBox*>("monitorClock");
+  auto* record = monitor.findChild<QPushButton*>("monitorRecord");
+  ASSERT_TRUE(clock && record);
+  ASSERT_FALSE(clock->isChecked());
+  monitor.on_Connect();
+  ASSERT_TRUE(QTest::qWaitFor([&] { return record->isEnabled(); }));
+  const auto path = qgetenv("PATH");
+  QTemporaryDir empty;
+  qputenv("PATH", empty.path().toUtf8());
+  clock->click();
+  const bool recovered = QTest::qWaitFor(
+      [&] { return !clock->isChecked() && record->isEnabled(); }, 2500);
+  qputenv("PATH", path);
+  EXPECT_TRUE(recovered);
+  monitor.on_Connect();
+  EXPECT_TRUE(QTest::qWaitFor([&] { return !monitor.needsDisconnect(); }));
+}
+
 TEST(MonitorTest, recordingAQuietRunningTreePlaysItsFullDuration) {
   BT::BehaviorTreeFactory factory;
   auto tree = factory.createTreeFromText(R"(

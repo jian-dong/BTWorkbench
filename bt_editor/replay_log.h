@@ -36,6 +36,10 @@ struct NodeState {
 };
 
 struct Log {
+  struct AlternateClock {
+    std::vector<qint64> times;
+    qint64 durationUsec;
+  };
   std::vector<RuntimeSubtree> subtrees;
   std::vector<Node> nodes;
   std::vector<Transition> transitions;
@@ -43,6 +47,11 @@ struct Log {
   qint64 epochUsec = 0;
   std::optional<qint64> recordedDurationUsec;
   qint64 durationUsec() const;
+  std::optional<AlternateClock> alternate;
+  bool simulationTime = false;
+  bool loadSimulationClock(QIODevice& samples);
+  void switchClock();
+  qint64 wallTimeUsec(int row) const;
 };
 
 struct DatabaseSession {

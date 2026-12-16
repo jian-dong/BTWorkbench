@@ -249,6 +249,13 @@ QPushButton:unchecked{
    <item>
     <layout class="QHBoxLayout" name="replayReportLayout">
      <item>
+      <widget class="QComboBox" name="replayClock">
+       <property name="toolTip"><string>Playback and profile clock. Changing it resets the time range.</string></property>
+       <item><property name="text"><string>Wall time</string></property></item>
+       <item><property name="text"><string>Sim time</string></property></item>
+      </widget>
+     </item>
+     <item>
       <widget class="QPushButton" name="profileButton">
        <property name="text">
         <string>Node profile</string>

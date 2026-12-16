@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "ros_clock_capture.h"
 #include "ui_sidepanel_monitor.h"
 #include "utils.h"
 
@@ -71,7 +72,31 @@ SidepanelMonitor::~SidepanelMonitor() = default;
 void SidepanelMonitor::setupMonitorControls() {
   _record_button = new QPushButton(tr("Start recording…"), this);
   _record_button->setObjectName("monitorRecord");
-  ui->verticalLayout->insertWidget(2, _record_button);
+  auto* recording = new QHBoxLayout;
+  recording->addWidget(_record_button, 1);
+  _clock_enabled = new QCheckBox(tr("ROS 2 /clock"), this);
+  _clock_enabled->setObjectName("monitorClock");
+  _clock_enabled->setToolTip(
+      tr("Also save local ROS 2 time samples in .btlog.clock.csv. "
+         "Requires Python 3 and a sourced ROS 2 environment."));
+  recording->addWidget(_clock_enabled);
+  ui->verticalLayout->insertLayout(2, recording);
+  _clock_capture = new RosClockCapture(this);
+  connect(_clock_enabled, &QCheckBox::toggled, _clock_capture,
+          &RosClockCapture::setEnabled);
+  connect(_clock_enabled, &QCheckBox::toggled, this,
+          &SidepanelMonitor::updateControls);
+  connect(_clock_capture, &RosClockCapture::sampleAvailable, this,
+          &SidepanelMonitor::updateControls);
+  connect(_clock_capture, &RosClockCapture::failed, this,
+          [this](const QString& message) {
+            _clock_enabled->setChecked(false);
+            _info->setText(message);
+          });
+  connect(&_session, &MonitorSession::recordingStarted, _clock_capture,
+          &RosClockCapture::startRecording);
+  connect(&_session, &MonitorSession::recordingFinished, _clock_capture,
+          &RosClockCapture::finishRecording);
   connect(_record_button, &QPushButton::clicked, this,
           &SidepanelMonitor::toggleRecording);
 
@@ -263,7 +288,15 @@ void SidepanelMonitor::updateControls() {
   ui->lineEdit_server->setEnabled(idle);
   const bool active = _session.state() == State::Connected;
   _tools->setEnabled(active);
-  _record_button->setEnabled(active &&
+  if (idle) {
+    _clock_enabled->setChecked(false);
+  }
+  _clock_enabled->setEnabled(active &&
+                             _session.recording() == Recording::Inactive);
+  const bool waiting = _clock_enabled->isChecked() && !_clock_capture->ready();
+  _clock_enabled->setText(waiting ? tr("Waiting for /clock…")
+                                  : tr("ROS 2 /clock"));
+  _record_button->setEnabled(active && !waiting &&
                              (_session.recording() == Recording::Inactive ||
                               _session.recording() == Recording::Active));
   _record_button->setText(_session.recording() == Recording::Inactive

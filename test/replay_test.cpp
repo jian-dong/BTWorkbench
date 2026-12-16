@@ -87,6 +87,63 @@ TEST_F(ReplayTest, basicLoad) {
   ASSERT_EQ(sidepanel_replay->transitionsCount(), size_t(5));
 }
 
+TEST_F(ReplayTest, switchesBetweenWallAndSampledSimulationTime) {
+  QTemporaryDir directory;
+  const auto path = directory.filePath("timed.btlog");
+  QFile file(path);
+  ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+  ASSERT_GT(
+      BtLog::writeRecordingHeader(file, RuntimeXml, 10000000, {{}, 1000000}),
+      0);
+  QByteArray records;
+  appendTransition(records, 250000, 2, NodeStatus::RUNNING);
+  appendTransition(records, 500000, 2, NodeStatus::SUCCESS);
+  appendTransition(records, 750000, 3, NodeStatus::RUNNING);
+  ASSERT_EQ(file.write(records), records.size());
+  file.close();
+  QFile clock(path + ".clock.csv");
+  ASSERT_TRUE(clock.open(QIODevice::WriteOnly));
+  clock.write(
+      "bt-workbench-clock-v1,10000000\n"
+      "9999000,5000000\n10250000,5500000\n10500000,6000000\n"
+      "10750000,6000000\n11000000,6500000\n");
+  clock.close();
+  auto* panel = main_win->findChild<SidepanelReplay*>();
+  ASSERT_TRUE(panel->openLogFile(path));
+  auto* source = panel->findChild<QComboBox*>("replayClock");
+  ASSERT_TRUE(source && source->isEnabled());
+  auto* table = panel->findChild<QTableView*>("tableView");
+  auto* through = panel->findChild<QDoubleSpinBox*>("timeThrough");
+  auto timeAt = [table](int row) {
+    return table->model()->index(row, 0).data().toDouble();
+  };
+  EXPECT_DOUBLE_EQ(timeAt(1), 0.5);
+  source->setCurrentIndex(1);
+  EXPECT_DOUBLE_EQ(through->value(), 1.5);
+  EXPECT_DOUBLE_EQ(timeAt(0), 0.5);
+  EXPECT_DOUBLE_EQ(timeAt(1), 1.0);
+  EXPECT_DOUBLE_EQ(timeAt(2), 1.0);
+  source->setCurrentIndex(0);
+  EXPECT_DOUBLE_EQ(timeAt(0), 0.25);
+  EXPECT_DOUBLE_EQ(through->value(), 1.0);
+
+  for (const auto& data :
+       {"bt-workbench-clock-v1,9000000\n10000000,1\n11000000,2\n",
+        "bt-workbench-clock-v1,10000000\n9000000,1\n11000000,2\n",
+        "bt-workbench-clock-v1,10000000\n10000000,0\n11000000,"
+        "9223372036854775807\n",
+        "bt-workbench-clock-v1,10000000\n10000000,0\n10200000,3\n",
+        "bt-workbench-clock-v1,10000000\n10000000,3\n11000000,1\n",
+        "bt-workbench-clock-v1,10000000\n10000000,bad\n"}) {
+    ASSERT_TRUE(clock.open(QIODevice::WriteOnly));
+    clock.write(data);
+    clock.close();
+    ASSERT_TRUE(panel->openLogFile(path));
+    EXPECT_FALSE(source->isEnabled());
+    EXPECT_DOUBLE_EQ(timeAt(2), 0.75);
+  }
+}
+
 TEST_F(ReplayTest, recordedBoundsAndStatesSurviveQuietIntervalsAndExport) {
   QBuffer bytes;
   ASSERT_TRUE(bytes.open(QIODevice::WriteOnly));

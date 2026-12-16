@@ -18,6 +18,74 @@ qint64 Log::durationUsec() const {
   return std::max(last, recordedDurationUsec.value_or(0));
 }
 
+// Apply the most recent /clock sample. Holding the last value preserves
+// pauses and never moves an event across a future simulation step.
+bool Log::loadSimulationClock(QIODevice& samples) {
+  if (!recordedDurationUsec || alternate || epochUsec <= 0 ||
+      samples.readLine(80) !=
+          "bt-workbench-clock-v1," + QByteArray::number(epochUsec) + '\n') {
+    return false;
+  }
+  constexpr qint64 maxEndpointGapUsec = 100000;
+  AlternateClock clock{};
+  clock.times.reserve(transitions.size());
+  qint64 lastWall = -1;
+  qint64 lastSim = -1;
+  qint64 startSim = -1;
+  while (!samples.atEnd()) {
+    const auto fields = samples.readLine(64).trimmed().split(',');
+    if (fields.size() != 2) {
+      return false;
+    }
+    bool wallOk = false, simOk = false;
+    const auto wall = fields[0].toLongLong(&wallOk);
+    const auto sim = fields[1].toLongLong(&simOk);
+    if (!wallOk || !simOk || wall <= lastWall || sim < 0 || sim < lastSim) {
+      return false;
+    }
+    const auto elapsed = wall - epochUsec;
+    if (elapsed <= 0 && elapsed >= -maxEndpointGapUsec) {
+      startSim = sim;
+    } else if (startSim < 0 || sim - startSim > BtLog::MaxTimeUsec) {
+      return false;
+    }
+    while (clock.times.size() < transitions.size() &&
+           transitions[clock.times.size()].timeUsec < elapsed) {
+      clock.times.push_back(lastSim - startSim);
+    }
+    if (elapsed <= durationUsec()) {
+      clock.durationUsec = sim - startSim;
+    }
+    lastWall = wall;
+    lastSim = sim;
+  }
+  // Reject incomplete captures, stale sidecars and clock resets. The original
+  // wall-time recording remains independently usable.
+  if (startSim < 0 ||
+      lastWall - epochUsec < durationUsec() - maxEndpointGapUsec) {
+    return false;
+  }
+  clock.times.resize(transitions.size(), clock.durationUsec);
+  alternate = std::move(clock);
+  return true;
+}
+
+void Log::switchClock() {
+  if (!alternate) {
+    return;
+  }
+  for (size_t i = 0; i < transitions.size(); ++i) {
+    std::swap(transitions[i].timeUsec, alternate->times[i]);
+  }
+  std::swap(*recordedDurationUsec, alternate->durationUsec);
+  simulationTime = !simulationTime;
+}
+
+qint64 Log::wallTimeUsec(int row) const {
+  return simulationTime ? alternate->times.at(row)
+                        : transitions.at(row).timeUsec;
+}
+
 bool writeQueryJson(QIODevice& output, const Log& log,
                     const std::vector<int>& rows) {
   QJsonObject header{
@@ -41,6 +109,7 @@ bool writeQueryJson(QIODevice& output, const Log& log,
       final.insert(key, QString::fromStdString(BT::toStr(last)));
     }
     header.insert("recording_duration_usec", log.durationUsec());
+    header.insert("time_basis", log.simulationTime ? "simulation" : "wall");
     header.insert("initial_states", initial);
     header.insert("final_states", final);
   }
@@ -63,6 +132,12 @@ bool writeQueryJson(QIODevice& output, const Log& log,
         {QStringLiteral("status"),
          QString::fromStdString(BT::toStr(transition.status))},
     };
+    if (log.alternate) {
+      entry.insert("wall_time_usec", log.wallTimeUsec(row));
+      entry.insert("simulation_time_usec", log.simulationTime
+                                               ? transition.timeUsec
+                                               : log.alternate->times.at(row));
+    }
     const auto annotation = log.annotations.find(row);
     if (annotation != log.annotations.end()) {
       entry.insert(QStringLiteral("annotation"), annotation->second);
