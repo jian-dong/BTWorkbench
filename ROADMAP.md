@@ -23,6 +23,8 @@
 - [x] Verify project save scope, retained edits in other files, and recovery after a partial commit.
 - [x] Verify playback windows, speed changes, exact stops and reverse seeks directly through the replay timeline.
 - [x] Verify shared FileLogger2 headers and transition validation in live recording and replay.
+- [x] Preserve initial states, quiet intervals and the final recording duration during monitoring, profiling and export.
+- [x] Check action navigation, running intervals and optional ROS 2 clock sampling with an unmodified publisher. [Recording tests](docs/research/05-recording-replay.md)
 
 ## Distribution
 

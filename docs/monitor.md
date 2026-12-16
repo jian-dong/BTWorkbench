@@ -42,6 +42,18 @@ Use **Save hooks…** to export the current executor's hooks to a `.bthooks` fil
 
 Choose **Start recording…**, select a destination, and leave the executor running while Workbench collects transitions. Choose **Stop recording** to finish the `.btlog` file, then open it in [Replay](replay.md). Disconnect through Workbench or close its window to finish an active recording and remove hooks installed by the current connection. If the connection drops, Workbench saves the batches it already received. The publisher has a heartbeat timeout for debugger hooks when contact is lost.
 
+Monitor requests a status snapshot just before starting the recording. The snapshot and elapsed time are stored in the XML header. A node already running at the start contributes to its running duration, even if it stays active for the whole recording. The original transition records and row numbers stay intact.
+
+The publisher handles snapshot and start as two requests. A transition in the short gap can escape both. Recording duration uses the local monotonic time between sending start and stop, extended to the final event if necessary. Network latency can affect the endpoints. After an unexpected disconnect only previously received batches are available.
+
+### Optional ROS 2 simulation time
+
+Start Workbench from a shell with ROS 2 sourced and Python 3, `rclpy` and `rosgraph_msgs` available. Connect to the executor, select **ROS 2 /clock** and wait for the first clock message to enable recording. For a namespaced topic, set `BT_WORKBENCH_CLOCK_TOPIC` before launch. Clear the checkbox to record wall time alone.
+
+Keep the resulting `run.btlog` and `run.btlog.clock.csv` together. [Replay](replay.md) offers the second time axis when the samples cover the recording. Sample times come from the Workbench host and are matched to the publisher epoch. Use synchronized host clocks, ideally on the same machine. The sampling interval is about 5–10 ms and message delivery adds uncertainty. Interruptions in clock delivery look like a pause. Start a new recording after a simulation time reset.
+
+### Publisher compatibility
+
 Monitor uses the protocol and capabilities of the pinned BehaviorTree.CPP 4.11.2 source. The publisher reports the protocol ID and the `BTCPP_version` attribute. Workbench checks protocol 2 and the reported major and minor version `4.11`. These fields cannot establish which patch release or binary the executor loaded. Pin the official release in the executor build as well.
 
 ```sh
