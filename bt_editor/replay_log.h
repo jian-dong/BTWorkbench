@@ -20,6 +20,7 @@ struct Node {
   QString registrationId;
   NodeStatus initialStatus;
   std::vector<int> transitionRows;
+  NodeType type = NodeType::UNDEFINED;
 };
 
 struct Transition {
@@ -58,6 +59,15 @@ struct DatabaseSession {
   qint64 id;
   QString date;
 };
+
+struct ActionRun {
+  int row;
+  int endRow;
+  qint64 from;
+  qint64 through;
+};
+
+std::vector<ActionRun> actionRuns(const Log& log, const Node& node);
 
 struct NodeStats {
   qint64 runningUsec = 0;

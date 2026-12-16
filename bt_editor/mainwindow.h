@@ -176,7 +176,7 @@ class MainWindow : public QMainWindow {
   void clearTabs();
   void resetRuntimeTabs();
   void focusRuntimeNode(const QString& tree, int index);
-  void zoomToBreakpoint(const QString& tree, int index);
+  void zoomToRuntimeNode(const QString& tree, int index);
   void onReplayNodeStates(const QString& tree,
                           const std::vector<Replay::NodeState>& states);
   void updateNodeStyle(QtNodes::Node& node, NodeStatus current,

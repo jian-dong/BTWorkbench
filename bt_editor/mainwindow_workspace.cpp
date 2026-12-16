@@ -712,7 +712,7 @@ void MainWindow::focusRuntimeNode(const QString& tree, int index) {
   }
 }
 
-void MainWindow::zoomToBreakpoint(const QString& tree, int index) {
+void MainWindow::zoomToRuntimeNode(const QString& tree, int index) {
   const auto runtime = _runtime_trees.find(tree);
   auto* tab = getTabByName(tree);
   if (!tab || runtime == _runtime_trees.end() || index < 0 ||

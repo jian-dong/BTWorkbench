@@ -192,6 +192,8 @@ MainWindow::MainWindow(GraphicMode initial_mode, const QString& monitor_address,
           &MainWindow::resetRuntimeTabs);
   connect(_replay_widget, &SidepanelReplay::requestSubtree, this,
           &MainWindow::onSubtreeSelected);
+  connect(_replay_widget, &SidepanelReplay::focusAction, this,
+          &MainWindow::zoomToRuntimeNode);
 
   connect(_replay_widget, &SidepanelReplay::addNewModel, this,
           &MainWindow::onAddToModelRegistry);
@@ -217,7 +219,7 @@ MainWindow::MainWindow(GraphicMode initial_mode, const QString& monitor_address,
   connect(_monitor_widget, &SidepanelMonitor::focusRuntimeNode, this,
           &MainWindow::focusRuntimeNode);
   connect(_monitor_widget, &SidepanelMonitor::zoomToBreakpoint, this,
-          &MainWindow::zoomToBreakpoint);
+          &MainWindow::zoomToRuntimeNode);
 #endif
 
   ui->tabWidget->tabBar()->setContextMenuPolicy(Qt::CustomContextMenu);

@@ -25,6 +25,7 @@
 #include <numeric>
 #include <set>
 
+#include "action_timeline.h"
 #include "mainwindow.h"
 #include "ui_sidepanel_replay.h"
 
@@ -235,15 +236,17 @@ class ReplayTransitionFilter : public QSortFilterProxyModel {
   ReplayTransitionFilter(const Replay::Log& log, QObject* parent)
       : QSortFilterProxyModel(parent), _log(log) {}
 
-  void setFilter(QString include, QString exclude, qint64 from,
-                 qint64 through) {
+  void setFilter(QString include, QString exclude, qint64 from, qint64 through,
+                 bool actionsOnly) {
     _from = from;
     _through = through;
     if (include != _include || exclude != _exclude ||
+        _actionsOnly != actionsOnly ||
         (hasNodeFilter() &&
          _matchingNodes.size() != static_cast<int>(_log.nodes.size()))) {
       _include = std::move(include);
       _exclude = std::move(exclude);
+      _actionsOnly = actionsOnly;
       _matchingNodes.clear();
       if (hasNodeFilter()) {
         _matchingNodes.resize(static_cast<int>(_log.nodes.size()));
@@ -262,7 +265,8 @@ class ReplayTransitionFilter : public QSortFilterProxyModel {
       return node.instanceName.contains(text, Qt::CaseInsensitive) ||
              node.registrationId.contains(text, Qt::CaseInsensitive);
     };
-    return (_include.isEmpty() || contains(_include)) &&
+    return (!_actionsOnly || node.type == NodeType::ACTION) &&
+           (_include.isEmpty() || contains(_include)) &&
            (_exclude.isEmpty() || !contains(_exclude));
   }
 
@@ -279,13 +283,14 @@ class ReplayTransitionFilter : public QSortFilterProxyModel {
 
  private:
   bool hasNodeFilter() const {
-    return !_include.isEmpty() || !_exclude.isEmpty();
+    return _actionsOnly || !_include.isEmpty() || !_exclude.isEmpty();
   }
 
   const Replay::Log& _log;
   QBitArray _matchingNodes;
   QString _include;
   QString _exclude;
+  bool _actionsOnly = false;
   qint64 _from = 0;
   qint64 _through = 0;
 };
@@ -297,6 +302,22 @@ SidepanelReplay::SidepanelReplay(QWidget* parent)
       _filter(new ReplayTransitionFilter(_log, this)),
       _playTimer(new QTimer(this)) {
   ui->setupUi(this);
+  _actions = new ActionTimeline(_log, _timeline, this);
+  ui->verticalLayout->insertWidget(ui->verticalLayout->indexOf(ui->timeSlider),
+                                   _actions);
+  connect(_actions, &ActionTimeline::activated, this,
+          &SidepanelReplay::jumpToAction);
+  connect(ui->actionsOnly, &QCheckBox::toggled, this,
+          &SidepanelReplay::updateFilter);
+  connect(ui->followAction, &QCheckBox::toggled, this,
+          &SidepanelReplay::updateActions);
+  for (auto* button : {ui->previousAction, ui->nextAction}) {
+    connect(button, &QToolButton::clicked, this, [this, button] {
+      if (auto target = _actions->adjacent(button == ui->nextAction)) {
+        jumpToAction(target->row, target->node);
+      }
+    });
+  }
   connect(ui->replayClock, &QComboBox::currentIndexChanged, this,
           [this](int index) {
             if (_log.alternate && _log.simulationTime != (index == 1)) {
@@ -385,6 +406,9 @@ void SidepanelReplay::resetTimeline() {
   ui->replayClock->setVisible(_log.alternate.has_value());
   const auto changes = _timeline.reset();
   const bool loaded = !_log.nodes.empty();
+  _lastAction = -1;
+  ui->followAction->setEnabled(loaded);
+  ui->actionsOnly->setEnabled(loaded);
   const bool canPlay = !_log.transitions.empty() || _log.recordedDurationUsec;
   const auto duration = _timeline.durationUsec() / 1000000.0;
   const auto maximum =
@@ -649,6 +673,31 @@ void SidepanelReplay::syncTimeline(const Replay::Timeline::Updates& changes) {
     }
   }
   highlightCurrentRow(true);
+  updateActions();
+}
+
+void SidepanelReplay::jumpToAction(int row, int node) {
+  seek(row);
+  if (node != _lastAction) {
+    centerAction(node);
+  }
+}
+
+void SidepanelReplay::centerAction(int node) {
+  const auto& target = _log.nodes.at(node);
+  emit focusAction(_log.subtrees.at(target.subtree).name, target.index);
+}
+
+void SidepanelReplay::updateActions() {
+  ui->previousAction->setEnabled(!_timeline.playing() &&
+                                 _actions->adjacent(false));
+  ui->nextAction->setEnabled(!_timeline.playing() && _actions->adjacent(true));
+  const int current =
+      ui->followAction->isChecked() ? _actions->runningNode() : -1;
+  if (current >= 0 && current != _lastAction) {
+    centerAction(current);
+  }
+  _lastAction = current;
 }
 
 void SidepanelReplay::highlightCurrentRow(bool scroll) {
@@ -665,10 +714,14 @@ void SidepanelReplay::highlightCurrentRow(bool scroll) {
 
 void SidepanelReplay::updateFilter() {
   const QSignalBlocker blockSelection(ui->tableView->selectionModel());
-  _filter->setFilter(ui->lineEditFilter->text().trimmed(),
-                     ui->lineEditExclude->text().trimmed(),
-                     usec(ui->timeFrom->value()),
-                     usec(ui->timeThrough->value()));
+  _filter->setFilter(
+      ui->lineEditFilter->text().trimmed(),
+      ui->lineEditExclude->text().trimmed(), usec(ui->timeFrom->value()),
+      usec(ui->timeThrough->value()), ui->actionsOnly->isChecked());
+  _actions->setFilter(
+      [this](const Replay::Node& node) { return _filter->matchesNode(node); },
+      usec(ui->timeFrom->value()), usec(ui->timeThrough->value()));
+  updateActions();
   ui->exportButton->setEnabled(!_log.nodes.empty());
   highlightCurrentRow(false);
 }
@@ -693,6 +746,7 @@ void SidepanelReplay::onPlayUpdate() {
 }
 
 void SidepanelReplay::updatePosition() {
+  _actions->viewport()->update();
   ui->timelinePositionLabel->setText(
       _log.nodes.empty() ? QString{}
                          : tr("%1 s").arg(QLocale().toString(

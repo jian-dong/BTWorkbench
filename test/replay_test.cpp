@@ -1,7 +1,9 @@
 #include <behaviortree_cpp/loggers/bt_file_logger_v2.h>
 #include <behaviortree_cpp/loggers/bt_sqlite_logger.h>
 
+#include <QAbstractScrollArea>
 #include <QBuffer>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -85,6 +87,54 @@ TEST_F(ReplayTest, basicLoad) {
   ASSERT_TRUE(sidepanel_replay->loadLog(log, &error)) << qPrintable(error);
 
   ASSERT_EQ(sidepanel_replay->transitionsCount(), size_t(5));
+}
+
+TEST_F(ReplayTest, actionNavigationKeepsTheOriginalEventRows) {
+  auto* panel = main_win->findChild<SidepanelReplay*>();
+  auto bytes = BtLog::writeHeader(RuntimeXml, 10000000);
+  appendTransition(bytes, 0, 1, NodeStatus::RUNNING);
+  appendTransition(bytes, 100000, 2, NodeStatus::RUNNING);
+  appendTransition(bytes, 200000, 2, NodeStatus::SUCCESS);
+  appendTransition(bytes, 300000, 3, NodeStatus::RUNNING);
+  appendTransition(bytes, 400000, 3, NodeStatus::FAILURE);
+  ASSERT_TRUE(panel->loadLog(bytes));
+  auto* actions = panel->findChild<QCheckBox*>("actionsOnly");
+  auto* follow = panel->findChild<QCheckBox*>("followAction");
+  auto* prev = panel->findChild<QToolButton*>("previousAction");
+  auto* next = panel->findChild<QToolButton*>("nextAction");
+  auto* spans = panel->findChild<QAbstractScrollArea*>("actionTimeline");
+  auto* table = panel->findChild<QTableView*>("tableView");
+  auto* row = panel->findChild<QSpinBox*>("spinBox");
+  ASSERT_TRUE(actions && follow && prev && next && spans);
+  QSignalSpy focus(panel, SIGNAL(focusAction(QString, int)));
+  ASSERT_TRUE(focus.isValid());
+  actions->click();
+  EXPECT_EQ(table->model()->rowCount(), 4);
+  EXPECT_EQ(row->value(), 0);
+  EXPECT_FALSE(prev->isEnabled());
+  next->click();
+  EXPECT_EQ(row->value(), 1);
+  ASSERT_FALSE(focus.isEmpty());
+  EXPECT_EQ(focus.last().at(1).toInt(), 2);
+  next->click();
+  EXPECT_EQ(row->value(), 3);
+  EXPECT_FALSE(next->isEnabled());
+  prev->click();
+  EXPECT_EQ(row->value(), 1);
+  follow->click();
+  row->setValue(3);
+  EXPECT_EQ(focus.last().at(1).toInt(), 3);
+  panel->findChild<QLineEdit*>("lineEditExclude")->setText("Beta");
+  EXPECT_EQ(table->model()->rowCount(), 2);
+  prev->click();
+  EXPECT_EQ(row->value(), 1);
+  EXPECT_FALSE(next->isEnabled());
+  EXPECT_FALSE(spans->isHidden());
+  auto* plot = spans->viewport();
+  row->setValue(4);
+  QTest::mouseClick(plot, Qt::LeftButton, Qt::NoModifier,
+                    QPoint(plot->width() * 3 / 5, 8));
+  EXPECT_EQ(row->value(), 1);
 }
 
 TEST_F(ReplayTest, switchesBetweenWallAndSampledSimulationTime) {

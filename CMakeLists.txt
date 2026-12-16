@@ -99,6 +99,7 @@ add_library(behavior_tree_editor STATIC
     bt_editor/btlog_codec.cpp
     bt_editor/replay_log.cpp
     bt_editor/replay_timeline.cpp
+    bt_editor/action_timeline.cpp
     bt_editor/graphic_container.cpp
     bt_editor/startup_dialog.cpp
     bt_editor/sidepanel_editor.cpp

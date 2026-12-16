@@ -174,7 +174,8 @@ std::unordered_map<int, int> adoptTree(Log& log, RuntimeTree tree) {
                            node->instance_name,
                            node->model.registration_ID,
                            node->status,
-                           {}});
+                           {},
+                           node->model.type});
     }
   }
   std::unordered_map<int, int> nodeByUid;
@@ -370,6 +371,34 @@ Log readDatabase(const QString& path, qint64 sessionId) {
   }
   indexTransitions(log);
   return log;
+}
+
+std::vector<ActionRun> actionRuns(const Log& log, const Node& node) {
+  std::vector<ActionRun> runs;
+  // A run can start in the snapshot or extend through the recording tail.
+  std::optional<int> start;
+  if (node.initialStatus == NodeStatus::RUNNING) {
+    start = -1;
+  }
+  auto finish = [&](int row, qint64 end) {
+    const auto from = *start < 0 ? 0 : log.transitions[*start].timeUsec;
+    runs.push_back({*start, row, from, end});
+    start.reset();
+  };
+  for (int row : node.transitionRows) {
+    const auto& event = log.transitions[row];
+    if (event.status == NodeStatus::RUNNING) {
+      if (!start) {
+        start = row;
+      }
+    } else if (start) {
+      finish(row, event.timeUsec);
+    }
+  }
+  if (start) {
+    finish(static_cast<int>(log.transitions.size()), log.durationUsec());
+  }
+  return runs;
 }
 
 std::vector<NodeStats> profile(const Log& log, qint64 fromUsec,

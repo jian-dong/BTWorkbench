@@ -8,6 +8,7 @@
 #include "replay_timeline.h"
 
 class QTimer;
+class ActionTimeline;
 class ReplayTransitionFilter;
 class ReplayTransitionModel;
 
@@ -45,6 +46,7 @@ class SidepanelReplay : public QFrame {
                        const std::vector<Replay::NodeState>& node_status);
   void addNewModel(const NodeModel& new_model);
   void requestSubtree(const QString& tree);
+  void focusAction(const QString& tree, int index);
 
  private:
   void loadLogFileAsync(const QString& path, std::optional<qint64> session);
@@ -55,6 +57,9 @@ class SidepanelReplay : public QFrame {
   void zoomTimeline(bool zoomIn);
   void syncTimeline(const Replay::Timeline::Updates& changes);
   void updatePosition();
+  void updateActions();
+  void jumpToAction(int row, int node);
+  void centerAction(int node);
   void seek(int row, bool focusSubtree = false);
   void highlightCurrentRow(bool scroll);
   void onSpeedChanged();
@@ -64,6 +69,8 @@ class SidepanelReplay : public QFrame {
   Ui::SidepanelReplay* ui;
   Replay::Log _log;
   Replay::Timeline _timeline{_log};
+  ActionTimeline* _actions;
+  int _lastAction = -1;
   ReplayTransitionModel* _tableModel;
   ReplayTransitionFilter* _filter;
   QTimer* _playTimer;
