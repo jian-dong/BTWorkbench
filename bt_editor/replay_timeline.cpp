@@ -6,25 +6,23 @@
 
 namespace Replay {
 
-qint64 Timeline::durationUsec() const {
-  return _log.transitions.empty() ? 0 : _log.transitions.back().timeUsec;
-}
+qint64 Timeline::durationUsec() const { return _log.durationUsec(); }
 
 Timeline::Updates Timeline::reset() {
   _window = {};
   _row = -1;
   _playing = false;
+  _positionUsec = 0;
   _startUsec = 0;
   if (!selectWindow(0, durationUsec())) {
     return {};
   }
-  return moveToRow(_window.firstRow);
+  return moveToRow(_window.firstRow, true);
 }
 
 bool Timeline::selectWindow(qint64 fromUsec, qint64 throughUsec) {
   const auto& events = _log.transitions;
-  if (events.empty() || fromUsec < 0 || fromUsec > throughUsec ||
-      throughUsec > durationUsec()) {
+  if (fromUsec < 0 || fromUsec > throughUsec || throughUsec > durationUsec()) {
     return false;
   }
   const auto first = std::lower_bound(events.begin(), events.end(), fromUsec,
@@ -35,10 +33,17 @@ bool Timeline::selectWindow(qint64 fromUsec, qint64 throughUsec) {
                                     [](qint64 time, const Transition& event) {
                                       return time < event.timeUsec;
                                     });
-  if (first == end) {
+  if (first == end && !_log.recordedDurationUsec) {
     return false;
   }
-  _window = {fromUsec, throughUsec, static_cast<int>(first - events.begin()),
+  // Before the first event, row -1 denotes the snapshot. A window starting
+  // between events inherits the state at the preceding row.
+  int firstRow = static_cast<int>(first - events.begin());
+  if (_log.recordedDurationUsec &&
+      (fromUsec == 0 || first == end || first->timeUsec > fromUsec)) {
+    --firstRow;
+  }
+  _window = {fromUsec, throughUsec, firstRow,
              static_cast<int>(end - events.begin()) - 1};
   return true;
 }
@@ -49,11 +54,15 @@ std::optional<Timeline::Updates> Timeline::setWindow(qint64 fromUsec,
     return std::nullopt;
   }
   _playing = false;
+  if (_log.recordedDurationUsec && positionUsec() >= fromUsec &&
+      positionUsec() <= throughUsec && _row >= _window.firstRow) {
+    return Updates{};
+  }
   return moveToRow(std::clamp(_row, _window.firstRow, _window.lastRow));
 }
 
 Timeline::Updates Timeline::zoom(bool zoomIn) {
-  if (_row < 0) {
+  if (durationUsec() == 0) {
     return {};
   }
   const auto duration = durationUsec();
@@ -64,19 +73,20 @@ Timeline::Updates Timeline::zoom(bool zoomIn) {
   if (newWidth > duration) {
     return {};
   }
-  const auto center = _log.transitions[_row].timeUsec;
+  const auto center = positionUsec();
   const auto start =
       std::clamp(center - newWidth / 2, qint64(0), duration - newWidth);
   return setWindow(start, start + newWidth).value_or(Updates{});
 }
 
 Timeline::Updates Timeline::seek(int row) {
-  if (row < 0 || row >= static_cast<int>(_log.transitions.size())) {
+  if (row < (_log.recordedDurationUsec ? -1 : 0) ||
+      row >= static_cast<int>(_log.transitions.size())) {
     return {};
   }
-  if (row < _window.firstRow || row > _window.lastRow) {
+  const auto center = row < 0 ? 0 : _log.transitions[row].timeUsec;
+  if (center < _window.fromUsec || center > _window.throughUsec) {
     const auto width = _window.throughUsec - _window.fromUsec;
-    const auto center = _log.transitions[row].timeUsec;
     const auto start =
         std::clamp(center - width / 2, qint64(0), durationUsec() - width);
     selectWindow(start, start + width);
@@ -84,11 +94,13 @@ Timeline::Updates Timeline::seek(int row) {
   return moveToRow(row);
 }
 
-Timeline::Updates Timeline::moveToRow(int row) {
+Timeline::Updates Timeline::moveToRow(int row, bool force) {
   if (!_playing) {
-    _startUsec = _log.transitions[row].timeUsec;
+    _positionUsec =
+        row < 0 ? _window.fromUsec
+                : std::max(_window.fromUsec, _log.transitions[row].timeUsec);
   }
-  if (_row == row) {
+  if (_row == row && !force) {
     return {};
   }
   std::vector<std::vector<NodeState>> updates(_log.subtrees.size());
@@ -128,18 +140,21 @@ Timeline::Updates Timeline::moveToRow(int row) {
 }
 
 Timeline::Updates Timeline::setPlaying(bool playing, qint64 nowNs) {
-  if (playing == _playing || _log.transitions.empty()) {
+  if (playing == _playing ||
+      (_log.transitions.empty() && !_log.recordedDurationUsec)) {
     return {};
   }
   if (!playing) {
-    _startUsec = playbackPosition(nowNs);
+    auto changes = advance(nowNs);
     _playing = false;
-    return {};
+    return changes;
   }
   Updates changes;
-  if (_row < 0 || _row == _window.lastRow) {
+  if (_positionUsec >= _window.throughUsec ||
+      (!_log.recordedDurationUsec && _row == _window.lastRow)) {
     changes = moveToRow(_window.firstRow);
   }
+  _startUsec = _positionUsec;
   _startNs = nowNs;
   _playing = true;
   return changes;
@@ -165,16 +180,17 @@ Timeline::Updates Timeline::advance(qint64 nowNs) {
     return {};
   }
   const auto& events = _log.transitions;
-  const auto end = events.begin() + _window.lastRow + 1;
-  const auto goal = std::min(static_cast<double>(std::prev(end)->timeUsec),
-                             playbackPosition(nowNs));
-  const auto next = std::upper_bound(events.begin() + _row, end, goal,
-                                     [](double time, const Transition& event) {
-                                       return time < event.timeUsec;
-                                     });
+  const auto end = events.begin() + (_window.lastRow + 1);
+  const auto stop = _log.recordedDurationUsec ? _window.throughUsec
+                                              : std::prev(end)->timeUsec;
+  _positionUsec = std::min(static_cast<double>(stop), playbackPosition(nowNs));
+  const auto next =
+      std::upper_bound(events.begin() + (_row + 1), end, _positionUsec,
+                       [](double time, const Transition& event) {
+                         return time < event.timeUsec;
+                       });
   auto changes = moveToRow(static_cast<int>(next - events.begin()) - 1);
-  if (next == end) {
-    _startUsec = goal;
+  if (_positionUsec >= stop) {
     _playing = false;
   }
   return changes;

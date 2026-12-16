@@ -134,7 +134,7 @@ MonitorSession::MonitorSession(QObject* parent)
 MonitorSession::~MonitorSession() {
   if (_record_file && _recording != Recording::Starting) {
     // Keep batches already drained if the window closes before Stop completes.
-    _record_file->commit();
+    commitRecording();
   }
 }
 
@@ -353,6 +353,14 @@ void MonitorSession::processRequest() {
                                               _pending->payload.size()),
                                   zmq::send_flags::dontwait)) {
       throw std::runtime_error("Could not send request payload");
+    }
+    // Measure between sends. The publisher returns an epoch only on start.
+    if (_sent && _pending->type == TOGGLE_RECORDING) {
+      if (_pending->payload == "start") {
+        _record_clock.start();
+      } else {
+        _recorded_usec = _record_clock.nsecsElapsed() / 1000;
+      }
     }
   }
 
@@ -943,17 +951,34 @@ void MonitorSession::startRecording(const QString& path) {
 
   _recording = Recording::Starting;
   _record_count = 0;
+  _recorded_usec = 0;
   _record_buffer_full = false;
+  // Minimize the gap between the two upstream requests without blocking Qt.
+  _timer->setInterval(1);
   emit recordingChanged();
+  // The periodic display snapshot may be stale. Queue a fresh read directly
+  // before start. STATUS and TOGGLE_RECORDING are separate upstream requests.
+  enqueue(STATUS, {}, [this](const QByteArray& payload) {
+    receiveStatus(payload);
+    QTimer::singleShot(0, this, &MonitorSession::tick);
+  });
   enqueue(
       TOGGLE_RECORDING, QByteArrayLiteral("start"),
       [this](const QByteArray& payload) {
+        _timer->setInterval(TimerPeriodMs);
         bool valid = false;
         const auto epoch = payload.toLongLong(&valid);
-        const auto header = BtLog::writeHeader(_tree_xml, epoch);
+        BtLog::RecordingInfo info;
+        for (const auto& [uid, status] : _wire_status) {
+          // 10 + previous status means IDLE, even when drawn as an outcome.
+          if (status > 0 && status < 10) {
+            info.initial.emplace(uid, static_cast<NodeStatus>(status));
+          }
+        }
+        _duration_offset =
+            BtLog::writeRecordingHeader(*_record_file, _tree_xml, epoch, info);
         _recording = Recording::Active;
-        if (!valid || header.isEmpty() ||
-            _record_file->write(header) != header.size()) {
+        if (!valid || _duration_offset < 0) {
           _record_file.reset();
           emit activityChanged(tr("Could not write the execution log header."));
           stopRecording();
@@ -980,6 +1005,9 @@ void MonitorSession::fetchTransitions(bool final_batch) {
     appendTransitions(payload);
     if (final_batch) {
       finishRecording();
+    } else {
+      // On an unexpected disconnect retain only the observed prefix.
+      _recorded_usec = _record_clock.nsecsElapsed() / 1000;
     }
   });
 }
@@ -1009,7 +1037,14 @@ void MonitorSession::appendTransitions(const QByteArray& payload) {
   }
 }
 
+bool MonitorSession::commitRecording() {
+  return BtLog::writeDuration(*_record_file, _duration_offset,
+                              _recorded_usec) &&
+         _record_file->commit();
+}
+
 void MonitorSession::finishRecording(const QString& message) {
+  _timer->setInterval(TimerPeriodMs);
   if (_record_file) {
     if (_recording != Recording::Starting) {
       auto summary = tr("Saved %1 transitions.").arg(_record_count);
@@ -1019,7 +1054,7 @@ void MonitorSession::finishRecording(const QString& message) {
       if (!message.isEmpty()) {
         summary = message + ' ' + summary;
       }
-      if (!_record_file->commit()) {
+      if (!commitRecording()) {
         summary = _record_file->errorString();
       }
       emit activityChanged(summary);

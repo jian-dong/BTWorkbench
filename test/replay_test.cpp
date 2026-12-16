@@ -87,6 +87,66 @@ TEST_F(ReplayTest, basicLoad) {
   ASSERT_EQ(sidepanel_replay->transitionsCount(), size_t(5));
 }
 
+TEST_F(ReplayTest, recordedBoundsAndStatesSurviveQuietIntervalsAndExport) {
+  QBuffer bytes;
+  ASSERT_TRUE(bytes.open(QIODevice::WriteOnly));
+  const auto durationOffset = BtLog::writeRecordingHeader(
+      bytes, RuntimeXml, 12000, {{{2, NodeStatus::RUNNING}}});
+  ASSERT_GT(durationOffset, 0);
+  QByteArray records;
+  appendTransition(records, 100, 2, NodeStatus::IDLE);
+  appendTransition(records, 200, 3, NodeStatus::RUNNING);
+  ASSERT_EQ(bytes.write(records), records.size());
+  ASSERT_TRUE(BtLog::writeDuration(bytes, durationOffset, 500));
+  const auto header = BtLog::readHeader(bytes.data());
+  ASSERT_EQ(header.treeXml, QByteArrayView(RuntimeXml));
+  ASSERT_EQ(header.records, QByteArrayView(records));
+
+  const auto log = Replay::read(bytes.data());
+  Replay::Timeline timeline(log);
+  auto initial = timeline.reset();
+  ASSERT_EQ(timeline.row(), -1);
+  ASSERT_EQ(initial.at(0).at(1).current, NodeStatus::RUNNING);
+  timeline.setPlaying(true, 0);
+  timeline.advance(99000);
+  EXPECT_EQ(timeline.row(), -1);
+  timeline.advance(200000);
+  EXPECT_EQ(timeline.row(), 1);
+  EXPECT_TRUE(timeline.playing());
+  timeline.advance(500000);
+  ASSERT_FALSE(timeline.playing());
+  ASSERT_TRUE(timeline.setWindow(250, 400));
+  timeline.setPlaying(true, 0);
+  timeline.advance(149000);
+  EXPECT_TRUE(timeline.playing());
+  timeline.advance(150000);
+  EXPECT_FALSE(timeline.playing());
+  ASSERT_TRUE(timeline.setWindow(0, 500));
+  const auto back = timeline.seek(-1);
+  EXPECT_EQ(back.at(0).at(0).current, NodeStatus::RUNNING);
+  const auto stats = Replay::profile(log, 50, 450);
+  EXPECT_EQ(stats.at(1).runningUsec, 50);
+  EXPECT_EQ(stats.at(2).runningUsec, 250);
+  QBuffer output;
+  ASSERT_TRUE(output.open(QIODevice::WriteOnly));
+  ASSERT_TRUE(Replay::writeQueryJson(output, log, {}));
+  const auto json = QJsonDocument::fromJson(output.data()).object();
+  EXPECT_EQ(json["recording_duration_usec"].toInteger(), 500);
+  EXPECT_EQ(json["initial_states"].toObject()["2"].toString(), "RUNNING");
+  EXPECT_EQ(json["final_states"].toObject()["2"].toString(), "IDLE");
+  EXPECT_EQ(json["final_states"].toObject()["3"].toString(), "RUNNING");
+  EXPECT_TRUE(json["transitions"].toArray().isEmpty());
+
+  auto badUid = bytes.data();
+  badUid.replace("\"2\":1", "\"9\":1");
+  EXPECT_THROW(Replay::read(badUid), std::runtime_error);
+  auto badDuration = bytes.data();
+  badDuration[durationOffset] = 'x';
+  EXPECT_THROW(Replay::read(badDuration), std::runtime_error);
+  badDuration.replace(durationOffset, 19, "9223372036854775807");
+  EXPECT_THROW(Replay::read(badDuration), std::runtime_error);
+}
+
 TEST_F(ReplayTest, loadFromFileDialog) {
   QTemporaryDir directory;
   ASSERT_TRUE(directory.isValid());

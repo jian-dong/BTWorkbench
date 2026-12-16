@@ -2,6 +2,7 @@
 #define REPLAY_LOG_H
 
 #include <array>
+#include <optional>
 
 #include "runtime_tree.h"
 
@@ -40,6 +41,8 @@ struct Log {
   std::vector<Transition> transitions;
   std::unordered_map<int, QString> annotations;
   qint64 epochUsec = 0;
+  std::optional<qint64> recordedDurationUsec;
+  qint64 durationUsec() const;
 };
 
 struct DatabaseSession {

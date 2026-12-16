@@ -114,6 +114,7 @@ class MonitorSession : public QObject {
                     bool continue_merge = false);
   void fetchTransitions(bool final_batch);
   void appendTransitions(const QByteArray& payload);
+  bool commitRecording();
   void finishRecording(const QString& message = {});
 
   std::unique_ptr<Transport> _transport;
@@ -150,6 +151,9 @@ class MonitorSession : public QObject {
 
   Recording _recording = Recording::Inactive;
   std::unique_ptr<QSaveFile> _record_file;
+  QElapsedTimer _record_clock;
+  qint64 _duration_offset = -1;
+  qint64 _recorded_usec = 0;
   bool _record_buffer_full = false;
   qint64 _record_count = 0;
 };

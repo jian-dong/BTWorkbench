@@ -1,5 +1,8 @@
 #include "btlog_codec.h"
 
+#include <QIODevice>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QtEndian>
 #include <limits>
 #include <stdexcept>
@@ -15,6 +18,41 @@ constexpr qsizetype EpochBytes = sizeof(qint64);
 constexpr qsizetype TimeBytes = 6;
 constexpr qsizetype StatusOffset = TimeBytes + sizeof(quint16);
 constexpr qsizetype RecordBytes = StatusOffset + 1;
+// XML comments leave FileLogger2 readers and transition rows unchanged.
+// The payload contains numeric data only.
+constexpr QByteArrayView MetadataPrefix("\n<!--bt-workbench-v1 ");
+constexpr QByteArrayView MetadataEnd("-->");
+constexpr QByteArrayView DurationKey("\"duration_usec\":\"");
+constexpr qsizetype DurationDigits = 19;
+
+QByteArray durationField(qint64 usec) {
+  return QByteArray::number(usec).rightJustified(DurationDigits, '0');
+}
+
+RecordingInfo decodeInfo(QByteArrayView json) {
+  const auto object = QJsonDocument::fromJson(json.toByteArray()).object();
+  RecordingInfo info;
+  bool valid = false;
+  info.durationUsec =
+      object.value("duration_usec").toString().toLongLong(&valid);
+  if (!valid || info.durationUsec < 0 || info.durationUsec > MaxTimeUsec ||
+      !object.value("initial").isObject()) {
+    throw std::runtime_error("Invalid recording metadata");
+  }
+  const auto initial = object.value("initial").toObject();
+  for (auto it = initial.begin(); it != initial.end(); ++it) {
+    bool ok = false;
+    const auto uid = it.key().toUShort(&ok);
+    const int status = it.value().toInt(-1);
+    if (!ok || status < 0 ||
+        status > static_cast<int>(BT::NodeStatus::SKIPPED) ||
+        !info.initial.emplace(uid, static_cast<BT::NodeStatus>(status))
+             .second) {
+      throw std::runtime_error("Invalid recording initial state");
+    }
+  }
+  return info;
+}
 }  // namespace
 
 Header readHeader(QByteArrayView file) {
@@ -33,9 +71,48 @@ Header readHeader(QByteArrayView file) {
         "The .btlog XML length does not match the file size");
   }
   const auto epochOffset = XmlOffset + xmlSize;
-  return {file.sliced(XmlOffset, xmlSize),
-          qFromLittleEndian<qint64>(file.data() + epochOffset),
-          file.sliced(epochOffset + EpochBytes)};
+  Header header{file.sliced(XmlOffset, xmlSize),
+                qFromLittleEndian<qint64>(file.data() + epochOffset),
+                file.sliced(epochOffset + EpochBytes), std::nullopt};
+  const auto marker = header.treeXml.lastIndexOf(MetadataPrefix);
+  if (marker >= 0 && header.treeXml.endsWith(MetadataEnd)) {
+    const auto json = header.treeXml.sliced(marker + MetadataPrefix.size());
+    header.recording = decodeInfo(json.first(json.size() - MetadataEnd.size()));
+    header.treeXml = header.treeXml.first(marker);
+  }
+  return header;
+}
+
+qint64 writeRecordingHeader(QIODevice& file, QByteArrayView treeXml,
+                            qint64 epochUsec, const RecordingInfo& recording) {
+  if (treeXml.isEmpty() || recording.durationUsec < 0 ||
+      recording.durationUsec > MaxTimeUsec) {
+    return -1;
+  }
+  QJsonObject initial;
+  for (const auto& [uid, status] : recording.initial) {
+    initial.insert(QString::number(uid), static_cast<int>(status));
+  }
+  QJsonObject info{
+      {"initial", initial},
+      {"duration_usec",
+       QString::fromLatin1(durationField(recording.durationUsec))}};
+  QByteArray xml = treeXml.toByteArray();
+  xml.append(MetadataPrefix);
+  xml.append(QJsonDocument(info).toJson(QJsonDocument::Compact));
+  xml.append(MetadataEnd);
+  const auto header = writeHeader(xml, epochUsec);
+  const auto key = header.lastIndexOf(DurationKey);
+  if (key < 0 || file.write(header) != header.size()) {
+    return -1;
+  }
+  return key + DurationKey.size();
+}
+
+bool writeDuration(QIODevice& file, qint64 offset, qint64 durationUsec) {
+  return durationUsec >= 0 && durationUsec <= MaxTimeUsec &&
+         file.seek(offset) &&
+         file.write(durationField(durationUsec)) == DurationDigits;
 }
 
 QByteArray writeHeader(QByteArrayView treeXml, qint64 epochUsec) {

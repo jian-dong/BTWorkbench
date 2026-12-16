@@ -143,6 +143,7 @@ class MonitorSessionTest : public ::testing::Test {
       switch (request->header.type) {
         case STATUS:
           payload = snapshot();
+          payload[2] = wireStatus;
           break;
         case HOOKS_DUMP:
           payload = "[]";
@@ -167,7 +168,67 @@ class MonitorSessionTest : public ::testing::Test {
   LoopbackPublisher publisher;
   MonitorSession session;
   QString activity;
+  char wireStatus = 0;
 };
+
+TEST_F(MonitorSessionTest, startsWithTheCurrentStatusWithoutInventingEvents) {
+  QTemporaryDir directory;
+  const auto path = directory.filePath("midrun.btlog");
+  wireStatus = static_cast<char>(NodeStatus::RUNNING);
+  session.startRecording(path);
+  auto start = waitFor(TOGGLE_RECORDING);
+  ASSERT_TRUE(start);
+  ASSERT_TRUE(publisher.reply(start->header, "1000"));
+  auto batch = waitFor(GET_TRANSITIONS);
+  ASSERT_TRUE(batch);
+  const auto idle = QByteArray::fromHex("102700000000010000");
+  ASSERT_TRUE(publisher.reply(batch->header, idle));
+  session.disconnectGracefully();
+  auto stop = waitFor(TOGGLE_RECORDING);
+  ASSERT_TRUE(stop);
+  ASSERT_TRUE(publisher.reply(stop->header));
+  auto drain = waitFor(GET_TRANSITIONS);
+  ASSERT_TRUE(drain);
+  ASSERT_TRUE(publisher.reply(drain->header, QByteArrayLiteral("")));
+  ASSERT_TRUE(
+      QTest::qWaitFor([&] { return session.state() == State::Disconnected; }));
+
+  QFile file(path);
+  ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+  const auto bytes = file.readAll();
+  EXPECT_EQ(BtLog::readHeader(bytes).records, QByteArrayView(idle));
+  const auto log = Replay::read(bytes);
+  ASSERT_EQ(log.transitions.size(), 1u);
+  EXPECT_EQ(log.transitions.front().previous, NodeStatus::RUNNING);
+  EXPECT_EQ(log.transitions.front().status, NodeStatus::IDLE);
+  EXPECT_EQ(Replay::profile(log, 0, 10000).front().runningUsec, 10000);
+}
+
+TEST_F(MonitorSessionTest, idleOutcomeInSnapshotIsNotARunningNode) {
+  QTemporaryDir directory;
+  const auto path = directory.filePath("idle.btlog");
+  wireStatus = 10 + static_cast<char>(NodeStatus::RUNNING);
+  session.startRecording(path);
+  auto start = waitFor(TOGGLE_RECORDING);
+  ASSERT_TRUE(start);
+  ASSERT_TRUE(publisher.reply(start->header, "1000"));
+  ASSERT_TRUE(QTest::qWaitFor(
+      [&] { return session.recording() == Recording::Active; }));
+  session.stopRecording();
+  auto stop = waitFor(TOGGLE_RECORDING);
+  ASSERT_TRUE(stop);
+  ASSERT_TRUE(publisher.reply(stop->header));
+  auto drain = waitFor(GET_TRANSITIONS);
+  ASSERT_TRUE(drain);
+  ASSERT_TRUE(publisher.reply(drain->header, QByteArrayLiteral("")));
+  ASSERT_TRUE(QTest::qWaitFor([&] { return QFile::exists(path); }));
+  QFile file(path);
+  ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+  const auto log = Replay::read(file.readAll());
+  ASSERT_TRUE(log.transitions.empty());
+  EXPECT_EQ(log.nodes.front().initialStatus, NodeStatus::IDLE);
+  EXPECT_EQ(Replay::profile(log, 0, log.durationUsec()).front().runningUsec, 0);
+}
 
 TEST_F(MonitorSessionTest, observesWithoutChangingExecution) {
   int status_count = 0;

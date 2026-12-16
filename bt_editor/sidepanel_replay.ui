@@ -346,6 +346,11 @@ QPushButton:unchecked{
       <widget class="QLabel" name="timelineStartLabel"/>
      </item>
      <item>
+      <widget class="QLabel" name="timelinePositionLabel">
+       <property name="alignment"><set>Qt::AlignCenter</set></property>
+      </widget>
+     </item>
+     <item>
       <widget class="QLabel" name="timelineEndLabel">
        <property name="alignment">
         <set>Qt::AlignRight|Qt::AlignVCenter</set>

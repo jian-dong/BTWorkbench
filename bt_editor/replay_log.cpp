@@ -13,15 +13,37 @@
 #include "btlog_codec.h"
 
 namespace Replay {
+qint64 Log::durationUsec() const {
+  const qint64 last = transitions.empty() ? 0 : transitions.back().timeUsec;
+  return std::max(last, recordedDurationUsec.value_or(0));
+}
+
 bool writeQueryJson(QIODevice& output, const Log& log,
                     const std::vector<int>& rows) {
-  const QJsonObject header{
+  QJsonObject header{
       {QStringLiteral("schema"),
        QStringLiteral("bt-workbench.transition-query/1")},
       {QStringLiteral("recording_epoch_usec"),
        log.epochUsec == 0 ? QJsonValue() : QJsonValue(log.epochUsec)},
       {QStringLiteral("transition_count"), static_cast<qint64>(rows.size())},
   };
+  if (log.recordedDurationUsec) {
+    QJsonObject initial;
+    QJsonObject final;
+    for (const auto& node : log.nodes) {
+      const auto key = QString::number(node.uid);
+      const auto last =
+          node.transitionRows.empty()
+              ? node.initialStatus
+              : log.transitions[node.transitionRows.back()].status;
+      initial.insert(key,
+                     QString::fromStdString(BT::toStr(node.initialStatus)));
+      final.insert(key, QString::fromStdString(BT::toStr(last)));
+    }
+    header.insert("recording_duration_usec", log.durationUsec());
+    header.insert("initial_states", initial);
+    header.insert("final_states", final);
+  }
   auto buffer = QJsonDocument(header).toJson(QJsonDocument::Compact);
   buffer.chop(1);
   buffer += ",\"transitions\":[";
@@ -163,6 +185,16 @@ Log read(const QByteArray& content) {
   const auto nodesByUid =
       adoptTree(log, parseRuntimeTree(QByteArray::fromRawData(
                          header.treeXml.data(), header.treeXml.size())));
+  if (header.recording) {
+    log.recordedDurationUsec = header.recording->durationUsec;
+    for (const auto& [uid, status] : header.recording->initial) {
+      const auto node = nodesByUid.find(uid);
+      if (node == nodesByUid.end()) {
+        throw std::runtime_error("Unknown node UID in recording initial state");
+      }
+      log.nodes[node->second].initialStatus = status;
+    }
+  }
   const BtLog::Transitions transitions(header.records);
   if (transitions.size() > std::numeric_limits<int>::max()) {
     throw std::runtime_error(
@@ -268,10 +300,7 @@ Log readDatabase(const QString& path, qint64 sessionId) {
 std::vector<NodeStats> profile(const Log& log, qint64 fromUsec,
                                qint64 throughUsec) {
   std::vector<NodeStats> stats(log.nodes.size());
-  if (log.transitions.empty()) {
-    return stats;
-  }
-  throughUsec = std::min(throughUsec, log.transitions.back().timeUsec);
+  throughUsec = std::min(throughUsec, log.durationUsec());
   fromUsec = std::max(qint64{0}, fromUsec);
   if (throughUsec < fromUsec) {
     return stats;

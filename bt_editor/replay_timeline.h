@@ -31,17 +31,19 @@ class Timeline {
 
   const Window& window() const { return _window; }
   qint64 durationUsec() const;
+  qint64 positionUsec() const { return static_cast<qint64>(_positionUsec); }
   int row() const { return _row; }
   bool playing() const { return _playing; }
 
  private:
   bool selectWindow(qint64 fromUsec, qint64 throughUsec);
-  Updates moveToRow(int row);
+  Updates moveToRow(int row, bool force = false);
   double playbackPosition(qint64 nowNs) const;
 
   const Log& _log;
   Window _window;
   double _startUsec = 0;
+  double _positionUsec = 0;
   double _rate = 1;
   qint64 _startNs = 0;
   int _row = -1;

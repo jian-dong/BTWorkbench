@@ -18,6 +18,30 @@ Replay::Log sampleLog() {
   return log;
 }
 
+TEST(ReplayTimelineTest, snapshotPrecedesEventsAtSimulationTimeZero) {
+  auto log = sampleLog();
+  log.recordedDurationUsec = 800;
+  log.transitions[1].timeUsec = 0;
+  Timeline timeline(log);
+  const auto initial = timeline.reset();
+  ASSERT_EQ(timeline.row(), -1);
+  EXPECT_EQ(initial.at(0).at(0).current, NodeStatus::IDLE);
+  timeline.setPlaying(true, 0);
+  timeline.advance(0);
+  EXPECT_EQ(timeline.row(), 1);
+  timeline.advance(800000);
+  EXPECT_FALSE(timeline.playing());
+  ASSERT_TRUE(timeline.setWindow(350, 550));
+  EXPECT_EQ(timeline.row(), 3);
+  EXPECT_EQ(timeline.positionUsec(), 350);
+  timeline.seek(3);
+  EXPECT_EQ(timeline.positionUsec(), 300);
+  EXPECT_LE(timeline.window().fromUsec, 300);
+  timeline.seek(-1);
+  EXPECT_EQ(timeline.positionUsec(), 0);
+  EXPECT_EQ(timeline.window().firstRow, -1);
+}
+
 TEST(ReplayTimelineTest, playsAllRowsAtTheSameTimeAndStopsInsideTheWindow) {
   const auto log = sampleLog();
   Timeline timeline(log);

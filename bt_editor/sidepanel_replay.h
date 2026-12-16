@@ -54,6 +54,7 @@ class SidepanelReplay : public QFrame {
   void chooseTimelineRange();
   void zoomTimeline(bool zoomIn);
   void syncTimeline(const Replay::Timeline::Updates& changes);
+  void updatePosition();
   void seek(int row, bool focusSubtree = false);
   void highlightCurrentRow(bool scroll);
   void onSpeedChanged();

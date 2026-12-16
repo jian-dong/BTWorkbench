@@ -6,6 +6,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QFile>
 #include <QFileDialog>
 #include <QJsonDocument>
@@ -215,6 +216,57 @@ INSTANTIATE_TEST_SUITE_P(
                              {},
                              "executor reports no version"}),
     [](const auto& info) { return info.param.name; });
+
+TEST(MonitorTest, recordingAQuietRunningTreePlaysItsFullDuration) {
+  BT::BehaviorTreeFactory factory;
+  auto tree = factory.createTreeFromText(R"(
+    <root BTCPP_format="4">
+      <BehaviorTree ID="Main"><Sleep msec="60000"/></BehaviorTree>
+    </root>)");
+  auto [publisher, port] = startPublisher(tree);
+  ASSERT_EQ(tree.tickExactlyOnce(), NodeStatus::RUNNING);
+  MonitorSession session;
+  session.connectToPublisher("127.0.0.1", port);
+  ASSERT_TRUE(QTest::qWaitFor(
+      [&] { return session.state() == MonitorSession::State::Connected; }));
+  QTemporaryDir directory;
+  const auto path = directory.filePath("quiet.btlog");
+  session.startRecording(path);
+  ASSERT_TRUE(QTest::qWaitFor([&] {
+    return session.recording() == MonitorSession::Recording::Active;
+  }));
+  QTest::qWait(150);
+  session.stopRecording();
+  ASSERT_TRUE(QTest::qWaitFor([&] { return QFile::exists(path); }));
+  QFile file(path);
+  ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+  const auto log = Replay::read(file.readAll());
+  ASSERT_TRUE(log.transitions.empty());
+  ASSERT_EQ(log.nodes.front().initialStatus, NodeStatus::RUNNING);
+  const auto stats = Replay::profile(log, 0, 10000000);
+  EXPECT_GE(stats.front().runningUsec, 140000);
+  EXPECT_EQ(stats.front().statusCounts[static_cast<int>(NodeStatus::RUNNING)],
+            0);
+
+  MainWindow window(GraphicMode::REPLAY);
+  auto* panel = window.findChild<SidepanelReplay*>();
+  auto* play = panel->findChild<QPushButton*>("pushButtonPlay");
+  auto* through = panel->findChild<QDoubleSpinBox*>("timeThrough");
+  std::optional<NodeStatus> shown;
+  QObject::connect(panel, &SidepanelReplay::changeNodeStyle,
+                   [&](const QString&, const auto& changes) {
+                     if (!changes.empty()) shown = changes.front().current;
+                   });
+  ASSERT_TRUE(window.loadReplayFile(path));
+  EXPECT_EQ(shown, NodeStatus::RUNNING);
+  EXPECT_NEAR(through->value(), stats.front().runningUsec / 1e6, 1e-6);
+  ASSERT_TRUE(play->isEnabled());
+  play->click();
+  QTest::qWait(50);
+  EXPECT_TRUE(play->isChecked());
+  EXPECT_TRUE(QTest::qWaitFor([&] { return !play->isChecked(); }, 2000));
+  EXPECT_EQ(shown, NodeStatus::RUNNING);
+}
 
 TEST(MonitorTest, liveWorkflow) {
   BT::BehaviorTreeFactory factory;
